@@ -1402,13 +1402,47 @@ function addShooter(){
   const s={id:newId(),name:n,me:!db.shooters.length};
   db.shooters.push(s);draft.ids.push(s.id);save();render();
 }
+function shuffle(a){
+  for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}
+  return a;
+}
+/* The draw, shown so the squad can see it was made and that nobody picked it.
+   It can be made again only until the first shot is scored. */
+function drawOpen(r){return !!r&&r.shooterIds.length>1&&!r.shooterIds.some(id=>shotCount(r,id)>0);}
+function drawSheet(){
+  const r=db.live; if(!r)return;
+  const order=r.shooterIds;
+  const note=isMenuFormat(r)?'Drawn at random. The numbers are the stands you start on, and the squad moves round from there.'
+    :(r.discipline||'sporting')==='sporting'||isSuperSporting(r)?'Drawn at random for stand 1. The lead moves on by one at each stand, so everyone takes a turn at going first.'
+    :'Drawn at random.';
+  sheet(`<h3>Shooting order</h3>
+    <p class="muted" style="margin:6px 0 12px">${note}</p>
+    <ol style="list-style:none;margin:0 0 14px;padding:0">
+      ${order.map((id,i)=>`<li style="display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--rule)">
+        <span class="mono" style="flex:0 0 26px;font-size:20px;font-weight:900;color:${i?'var(--muted)':'var(--clay)'}">${i+1}</span>
+        <span style="flex:1;min-width:0;font-size:${i?15:19}px;font-weight:900">${esc(shooter(id).name)}</span>
+        ${i?'':'<span class="chip clay">First up</span>'}</li>`).join('')}
+    </ol>
+    <div class="row">${drawOpen(r)?'<button class="btn ghost" onclick="redraw()">Draw again</button>':''}
+      <button class="btn clay" onclick="closeSheet()">${drawOpen(r)?'Start shooting':'Close'}</button></div>`);
+}
+function redraw(){
+  const r=db.live; if(!drawOpen(r))return;
+  shuffle(r.shooterIds);
+  // shared codes match Skeet option targets to shooters by position, so keep them in step
+  if(isSkeet(r)){const o=optionStand(r); if(o)o.slots.sort((a,b)=>r.shooterIds.indexOf(a.owner)-r.shooterIds.indexOf(b.owner));}
+  const first=isMenuFormat(r)?sportrapNext(r):isSkeet(r)?skeetNext(r):isABT(r)?abtNext(r):null;
+  r.activeShooter=first?first.sh:sportingOrder(r)[0];
+  if(first)r.activeStand=first.standIndex;
+  saveRound(r);render();drawSheet();
+}
 function beginRound(){
   const r=newRound();
   r.ground=(draft.ground||'').trim();
   if(r.ground&&!db.grounds.some(g=>gkey(g)===gkey(r.ground)))db.grounds.push(r.ground);
   r.shooterIds=[...draft.ids];
   // random start order so the same person isn't always first
-  for(let i=r.shooterIds.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[r.shooterIds[i],r.shooterIds[j]]=[r.shooterIds[j],r.shooterIds[i]];}
+  shuffle(r.shooterIds);
   r.discipline=draft.discipline||'sporting';
   r.gunId=draft.gunId||null; r.cartridgeId=draft.cartridgeId||null;
   db.lastDiscipline=r.discipline;
@@ -1473,6 +1507,7 @@ function beginRound(){
     r.activeShooter=r.shooterIds[0];
   }
   db.live=r;db.view='capture';draft=null;save();render();
+  if(drawOpen(r))drawSheet();
   // fire and forget - the round is already fully usable without it
   fetchConditions(r,'Start of round').then(res=>{if(res&&res.reading&&db.live===r)render();});
 }
@@ -1690,6 +1725,7 @@ function vCapture(){
         return `<button class="chip ${id===sh?'clay':''}" onclick="pickShooter('${id}')">${esc(shooter(id).name)} ${s2.hit}/${s2.shot}</button>`}).join('')}
     </div>`:'<div style="height:6px"></div>'}
 
+    ${drawOpen(r)?`<button class="tiny" style="padding:6px 0 10px;color:var(--clay);font-weight:800" onclick="drawSheet()">See the draw</button>`:''}
     <div class="pips" style="margin-bottom:12px">${pips}</div>
 
     <div class="hitmiss">
