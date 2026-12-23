@@ -219,7 +219,7 @@ var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsur
 const PRESENTATIONS=['Crosser','Crosser L→R','Crosser R→L','Incomer','Incomer L→R','Incomer R→L','Outgoer','Outgoer L→R','Outgoer R→L',
   'Quartering','Quartering L→R','Quartering R→L','Quartering Away','Quartering Away L→R','Quartering Away R→L',
   'Quartering In','Quartering In L→R','Quartering In R→L','Teal','Teal L→R','Teal R→L','Looper','Looper L→R','Looper R→L',
-  'Rabbit','Rabbit L→R','Rabbit R→L','Driven','Overhead'];
+  'Rabbit','Rabbit L→R','Rabbit R→L','Dropping','Dropping L→R','Dropping R→L','Driven','Overhead','Other'];
 
 function blank(){return{
   v:2,
@@ -335,7 +335,7 @@ function targetsForBird(st,idx){
 var BANDS=['Close','Mid','Long'];
 /* Clay types, as v1 had them. A midi behaves nothing like a battue, so this is
    a genuine analytical dimension, not decoration. */
-var CLAY_TYPES=['Standard','Midi','Mini','Battue','Rabbit','Flash','Teal'];
+var CLAY_TYPES=['Standard','Midi','Mini','Battue','Rabbit','Flash','Teal','Other'];
 var BAND_HINT={Close:'under about 25 yards',Mid:'roughly 25 to 40 yards',Long:'beyond about 40 yards'};
 function distFor(st,i){
   const b=(st.birds||[])[birdIdx(st,i)];
@@ -4416,10 +4416,11 @@ function cardPanel(r,st){
   if(isSkeet(r)||isABT(r))return '';       // fixed by rule - there is no menu card
   const read=cardReadable(r);
   const pick=(a,b)=>`<div class="row"><button class="btn ghost sm" style="flex:1" onclick="cardPick('${st.id}','camera')">${a}</button>
-      <button class="btn ghost sm" style="flex:1" onclick="cardPick('${st.id}','file')">${b}</button></div>`;
+      <button class="btn ghost sm" style="flex:1" onclick="cardPick('${st.id}','file')">${b}</button></div>
+    ${read?`<button class="btn ghost sm" style="width:100%;margin-top:8px" onclick="cardReview('${st.id}','',true)">Enter by hand</button>`:''}`;
   if(!st.card)return `<div class="card" style="padding:12px"><h2 class="stencil">Menu card</h2>
     ${read&&st.cardRead?`<div style="font-size:12px;font-weight:700;margin-bottom:6px">${esc(cardSummary(st))}</div>`:''}
-    <div class="tiny" style="margin-bottom:9px">${read&&st.cardRead?'Read from the card and saved. The photo has been deleted.':read?'Photograph the card and the app fills in this stand from it. You check it, then the photo is deleted.'
+    <div class="tiny" style="margin-bottom:9px">${read&&st.cardRead?'Saved to this stand. Any card photo has been deleted.':read?'Photograph the card and the app fills in this stand from it. You check it, then the photo is deleted.'
       :'Keep a photo of the board with this stand until the round is finished. The menu itself is still entered below.'}</div>
     ${pick('Take photo','Choose photo')}</div>`;
   const u=cardUrls[st.id];
@@ -4542,8 +4543,9 @@ async function cardRead(id,blob){
 var CARD_WORDS={
   crosser:['crosser','crossers','crossing','cross'], incomer:['incomer','incomers','incoming'],
   outgoer:['outgoer','outgoers','outgoing'], quartering:['quartering','quarter','quartered','quarterer','quarterers'],
-  teal:['teal','teals','teai','tcal'], looper:['looper','loopers','looping','loop'],
+  teal:['teal','teals','teai','tcal'], looper:['looper','loopers','looping','loop','chandelle','chandelles'],
   rabbit:['rabbit','rabbits'], driven:['driven'], overhead:['overhead'],
+  dropping:['dropping','dropper','droppers'],
   away:['away'], towards:['towards','toward'],
   Standard:['standard','standards','std'], Midi:['midi','midis'], Mini:['mini','minis'],
   Battue:['battue','battues'], Flash:['flash'],
@@ -4552,7 +4554,7 @@ var CARD_WORDS={
   count:['targets','target','birds','clays'], skip:['followed','stand','station','peg','trap','bird','clay']
 };
 var CARD_PRES={crosser:'Crosser',incomer:'Incomer',outgoer:'Outgoer',quartering:'Quartering',teal:'Teal',
-  looper:'Looper',rabbit:'Rabbit',driven:'Driven',overhead:'Overhead'};
+  looper:'Looper',rabbit:'Rabbit',driven:'Driven',overhead:'Overhead',dropping:'Dropping'};
 var CARD_NUMS={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10};
 function editDistance(a,b){
   let p=Array.from({length:b.length+1},(_,i)=>i);
@@ -4684,7 +4686,7 @@ function cardReview(id,text,byHand,failed){
   if(!p.throwType)missing.push('how they are thrown');
   if(!p.targets)missing.push('the number of targets');
   if(!p.birds.length)missing.push('the birds');
-  cardDraft={id:id,text:text,throwType:p.throwType||(p.mixed?null:st.throwType||null),
+  cardDraft={id:id,text:text,byHand:!!byHand,throwType:p.throwType||(p.mixed?null:st.throwType||null),
     targets:Math.max(p.targets||st.slots.length,p.birds.length),
     birds:p.birds.length?p.birds.map(b=>({pres:b.pres,clay:b.clay,dist:null})):old,
     msg:byHand?'':failed?'The card reader could not load. It needs signal the first time it is used. The photo is saved with the stand, so you can tap Read card later or fill this in now.'
@@ -4698,7 +4700,7 @@ function cardSheet(){
   const d=cardDraft,u=cardUrls[d.id],st=liveStand(d.id);
   const lost=cardLost(d.targets);
   const top=document.getElementById('sheet').scrollTop;
-  sheet(`<h3>Stand ${db.live.stands.indexOf(st)+1} from the card</h3>
+  sheet(`<h3>Stand ${db.live.stands.indexOf(st)+1}${d.byHand?'':' from the card'}</h3>
     ${u?`<img src="${u}" alt="Menu card" style="width:100%;max-height:150px;object-fit:contain;border-radius:10px;background:var(--paper-2);margin-bottom:8px">`:''}
     ${d.msg?`<p class="muted" style="margin-bottom:10px;color:var(--clay)">${esc(d.msg)}</p>`:''}
     <label class="lbl">How are they thrown?</label>
