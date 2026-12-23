@@ -137,7 +137,7 @@ button.pip{cursor:pointer}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .field{width:100%;padding:12px;border-radius:10px;border:1px solid var(--rule);background:var(--paper-2)}
-label.lbl{font-size:10px;letter-spacing:.12em;color:var(--muted);font-weight:800;text-transform:uppercase;display:block;margin-bottom:5px}
+.lbl{font-size:10px;letter-spacing:.12em;color:var(--muted);font-weight:800;text-transform:uppercase;display:block;margin-bottom:5px}
 .muted{color:var(--muted);font-size:11px;font-weight:600;line-height:1.5}
 .tiny{font-size:10px;color:var(--faint);font-weight:600}
 .bar{height:8px;border-radius:5px;background:var(--paper-2);overflow:hidden}
@@ -221,7 +221,7 @@ var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsur
 const PRESENTATIONS=['Crosser','Crosser L→R','Crosser R→L','Incomer','Incomer L→R','Incomer R→L','Outgoer','Outgoer L→R','Outgoer R→L',
   'Quartering','Quartering L→R','Quartering R→L','Quartering Away','Quartering Away L→R','Quartering Away R→L',
   'Quartering In','Quartering In L→R','Quartering In R→L','Teal','Teal L→R','Teal R→L','Looper','Looper L→R','Looper R→L',
-  'Rabbit','Rabbit L→R','Rabbit R→L','Dropping','Dropping L→R','Dropping R→L','Driven','Overhead','Other'];
+  'Rabbit','Rabbit L→R','Rabbit R→L','Dropper','Dropper L→R','Dropper R→L','Driven','Overhead','Other'];
 
 function blank(){return{
   v:2,
@@ -253,6 +253,11 @@ function load(){
   if(!Array.isArray(db.shooters))db.shooters=[];
   if(!Array.isArray(db.rounds))db.rounds=[];
   if(!Array.isArray(db.comps))db.comps=[];
+  // names an earlier import left in v1's wording, which split one group into two
+  db.rounds.forEach(r=>{
+    (r.stands||[]).forEach(st=>(st.slots||[]).forEach(sl=>{if(/^Dropper \(/.test(sl.pres||''))sl.pres=v1Pres(sl.pres);}));
+    Object.values(r.scores||{}).forEach(cs=>Object.values(cs||{}).forEach(c=>{if(c&&c.whySrc==='v1')c.why=v1Why(c.why);}));
+  });
 }
 function saveRound(r){ r.updatedAt=Date.now(); save(); }
 
@@ -306,19 +311,12 @@ function pairPos(st,i){
    whose count does not divide into pairs). */
 function shotPos(r,st,sl,i){
   const d=(r&&r.discipline)||'sporting';
-  if(d==='sporting'){const p=pairPos(st,i);return p===0&&i===st.slots.length-1?null:p;}
+  if(d==='sporting'){if(sl.thr)return sl.pp==null?null:sl.pp;   // imported from v1, typed per pair
+    const p=pairPos(st,i);return p===0&&i===st.slots.length-1?null:p;}
   if(d==='abt')return null;
   if(d==='skeet')return sl.element==='double'?sl.pos:null;
   if(d==='sportrap'||d==='compak')return sl.element==='d1'||sl.element==='d2'?sl.pos:null;
   return sl.element&&sl.element!=='single'?sl.pos:null;     // Super Sporting
-}
-/* A single where the gun may fire twice. Which shot broke it is only known if the
-   shooter says so. Skeet singles are one cartridge, so are not asked about. */
-function twoShotSingle(r,st,sl){
-  const d=(r&&r.discipline)||'sporting';
-  if(d==='sporting')return st.throwType==='single';
-  if(d==='abt')return true;
-  return d!=='skeet'&&sl.element==='single';
 }
 function throwLabel(st,i){
   const t=standThrow(st);
@@ -961,7 +959,7 @@ function allShots(sh){
       discipline:r.discipline||'sporting',
       trap:isMenuFormat(r)?(sl.trap||null):null,
       standTrap:isSuperSporting(r)&&sl.trap?('S'+(st.index+1)+' '+sl.trap):null,
-      element:(r.discipline||'sporting')==='sporting'?(standThrow(st)?standThrow(st).label:null)
+      element:(r.discipline||'sporting')==='sporting'?((throwOf(sl.thr)||standThrow(st)||{}).label||null)
         :isSuperSporting(r)?ssElement(sl.element).label
         :isABT(r)?'Single'
         :isSkeet(r)?(sl.element==='option'?'Option':(sl.element==='single'?'Single':'Double'))
@@ -972,8 +970,7 @@ function allShots(sh){
         :isMenuFormat(r)?((st.index%cageCount(r))+1):null,
       pres:presFor(st,i),dist:distFor(st,i),clay:clayFor(st,i),
       pairPos:shotPos(r,st,sl,i),
-      pairKey:shotPos(r,st,sl,i)==null?null:st.id+':'+(i-shotPos(r,st,sl,i)),
-      barrel:c.r==='h'&&twoShotSingle(r,st,sl)?(c.barrel||null):null,
+      pairKey:shotPos(r,st,sl,i)==null?null:st.id+':'+(sl.pk||i-shotPos(r,st,sl,i)),
       wind:roundBand(r,'windBand'),light:roundBand(r,'lightBand'),
       choke:st.choke||null,
       gun:r.gunId?gunLabel(gunById(r.gunId)):null,
@@ -1054,46 +1051,89 @@ function rivalries(sh){
    TROPHIES - derived from history on every read, never stored. Nothing here is
    awarded for merely opening the app; every one requires a real shooting result.
 ============================================================================= */
-function trophies(sh){
-  const out=[];
-  const rounds=db.rounds.filter(r=>roundStats(r,sh).shot>0);
-  if(!rounds.length)return out;
-  const per=rounds.map(r=>({r,s:roundStats(r,sh)}));
-
-  // straight stands
-  let straights=0,bestStraight=0;
-  rounds.forEach(r=>r.stands.forEach(st=>{
-    const cs=st.slots.map(sl=>r.scores[sh]?.[sl.id]).filter(c=>c&&c.r);
-    if(cs.length>=4&&cs.every(c=>c.r==='h')){straights++;bestStraight=Math.max(bestStraight,cs.length);}
-  }));
-  if(straights)out.push({t:'Straight Stand',d:`${straights} stand${straights>1?'s':''} cleared without a miss`,tier:straights>=10?'gold':straights>=3?'silver':'bronze',icon:'star'});
-
-  // personal best
-  const best=per.reduce((a,b)=>b.s.pct>a.s.pct?b:a);
-  if(best.s.shot>=25)out.push({t:'Personal Best',d:`${best.s.hit}/${best.s.shot} (${best.s.pct}%) at ${best.r.ground||'unrecorded ground'}`,tier:best.s.pct>=80?'gold':best.s.pct>=65?'silver':'bronze',icon:'crown'});
-
-  // consistency: 3 rounds in a row above career average
-  const sorted=[...per].sort((a,b)=>a.r.createdAt-b.r.createdAt);
-  const car=careerPct(sh); let run=0,bestRun=0;
-  sorted.forEach(p=>{if(p.s.pct>=car){run++;bestRun=Math.max(bestRun,run);}else run=0;});
-  if(bestRun>=3)out.push({t:'In The Groove',d:`${bestRun} rounds running at or above your average`,tier:bestRun>=6?'gold':'silver',icon:'flame'});
-
-  // ground explorer
-  const gs=new Set(rounds.map(r=>gkey(r.ground)).filter(Boolean));
-  if(gs.size>=2)out.push({t:'Travelling Gun',d:`Shot at ${gs.size} different grounds`,tier:gs.size>=6?'gold':gs.size>=4?'silver':'bronze',icon:'map'});
-
-  // volume
-  const total=allShots(sh).length;
-  if(total>=100)out.push({t:'Barrel Time',d:`${total} targets logged`,tier:total>=1000?'gold':total>=500?'silver':'bronze',icon:'target'});
-
-  // honest self-reporter - only counts if misses are actually tagged
-  const ms=allShots(sh).filter(s=>s.res==='m');
-  const tagged=ms.filter(s=>s.why&&s.why!=='Unsure').length;
-  if(ms.length>=20&&tagged/ms.length>=.8)out.push({t:'Kept The Book',d:`${Math.round(tagged/ms.length*100)}% of your misses diagnosed`,tier:'silver',icon:'book'});
-
-  return out;
+function trophyStats(sh){
+  const o={rounds:0,targets:0,grounds:new Set(),stands:0,bigStand:0,clean:0,run:0,best:null,windy:0,book:0,streak:0,home:0};
+  const per=[],visits={};
+  const by={};allShots(sh).forEach(x=>(by[x.round]=by[x.round]||[]).push(x));
+  db.rounds.slice().sort((a,b)=>a.createdAt-b.createdAt).forEach(r=>{
+    const xs=by[r.id]; if(!xs)return;
+    const hit=xs.filter(x=>x.res==='h').length,pct=Math.round(hit/xs.length*100),big=xs.length>=20;
+    o.rounds++;o.targets+=xs.length;per.push(pct);
+    const k=gkey(r.ground); if(k){o.grounds.add(k);visits[k]=(visits[k]||0)+1;}
+    if(big&&(!o.best||pct>o.best.pct))o.best={pct:pct,hit:hit,shot:xs.length,ground:r.ground};
+    if(big&&hit===xs.length)o.clean++;
+    if(big&&['Windy','Strong'].includes(roundBand(r,'windBand')))o.windy=Math.max(o.windy,pct);
+    let run=0;const st={};
+    xs.forEach(x=>{run=x.res==='h'?run+1:0;o.run=Math.max(o.run,run);
+      const q=st[x.stand]=st[x.stand]||{n:0,h:0};q.n++;if(x.res==='h')q.h++;});
+    Object.values(st).forEach(q=>{if(q.n>=4&&q.h===q.n){o.stands++;o.bigStand=Math.max(o.bigStand,q.n);}});
+    // every miss answered by the shooter; the automatic "Unsure" does not count
+    const ms=Object.values(r.scores[sh]||{}).filter(c=>c.r==='m');
+    if(ms.length&&ms.every(c=>c.why&&!c.whyAuto))o.book++;
+  });
+  const car=careerPct(sh);let s=0;
+  per.forEach(p=>{s=p>car?s+1:0;o.streak=Math.max(o.streak,s);});
+  o.home=Math.max(0,...Object.values(visits));
+  return o;
 }
-const TIER={gold:'#d4a017',silver:'#9aa3ad',bronze:'#a9713f'};
+/* v1's cabinet. Its "First Barrel" medal is left out on purpose: v1 marked every
+   broken single as first barrel, so any round of singles won it. */
+function trophyList(sh){
+  const o=trophyStats(sh),b=o.best?o.best.pct:0;
+  const bd=t=>o.best&&b>=t?`Best so far ${o.best.hit}/${o.best.shot} (${b}%) at ${o.best.ground||'unrecorded ground'}`:`A round of ${t}% or better, 20 or more targets`;
+  return [
+    ['On the Card','bronze','book','Log your first round',o.rounds,1],
+    ['Clean Stand','bronze','star','Straight a stand of 4 or more',o.stands,1],
+    ['Stand Sweeper','silver','star','Straight 5 stands',o.stands,5],
+    ['Stand Master','gold','star','Straight 25 stands',o.stands,25],
+    ['Perfect Ten','silver','star','Straight a stand of 10 or more',o.bigStand,10],
+    ['The Straight','legendary','crown','A full round of 20 or more without a miss',o.clean,1],
+    ['Ten Up','bronze','flame','10 in a row in one round',o.run,10],
+    ['Twenty-Five Up','gold','flame','25 in a row in one round',o.run,25],
+    ['Unstoppable','legendary','flame','50 in a row in one round',o.run,50],
+    ['Half Century','bronze','crown',bd(50),b,50],
+    ['Three Quarters','silver','crown',bd(75),b,75],
+    ['Ninety Club','gold','crown',bd(90),b,90],
+    ['Hundred Up','bronze','target','Log 100 targets',o.targets,100],
+    ['Thousand Club','silver','target','Log 1,000 targets',o.targets,1000],
+    ['Five Thousand','gold','target','Log 5,000 targets',o.targets,5000],
+    ['Regular','bronze','book','Complete 10 rounds',o.rounds,10],
+    ['Committed','gold','book','Complete 50 rounds',o.rounds,50],
+    ['Travelling Gun','bronze','map','Shoot at 3 different grounds',o.grounds.size,3],
+    ['Ground Hopper','gold','map','Shoot at 10 different grounds',o.grounds.size,10],
+    ['Home Ground','silver','map','Shoot 3 rounds at the same ground',o.home,3],
+    ['In Form','silver','flame','3 rounds in a row above your average',o.streak,3],
+    ['Purple Patch','gold','flame','5 rounds in a row above your average',o.streak,5],
+    ['Wind Reader','gold','target','70% or better in windy conditions, 20 or more targets',o.windy,70],
+    ['Full Notes','bronze','book','Give a reason for every miss in a round',o.book,1],
+    ['Diligent','silver','book','Give a reason for every miss in 10 rounds',o.book,10]
+  ].map(a=>({t:a[0],tier:a[1],icon:a[2],d:a[3],value:a[4],target:a[5],earned:a[4]>=a[5]}));
+}
+const TIERS=['legendary','gold','silver','bronze'];
+function trophies(sh){return trophyList(sh).filter(t=>t.earned).sort((a,b)=>TIERS.indexOf(a.tier)-TIERS.indexOf(b.tier));}
+/* Nearest first, and only the next step of each kind, so the list is not five
+   versions of "log more targets". */
+function trophiesNext(sh){
+  const seen=new Set();
+  return trophyList(sh).filter(t=>!t.earned&&t.value>0).filter(t=>{const k=t.icon+t.value;return seen.has(k)?false:seen.add(k);})
+    .sort((a,b)=>b.value/b.target-a.value/a.target).slice(0,3);
+}
+function cabinet(sh){
+  const tr=trophies(sh),nx=trophiesNext(sh); if(!tr.length&&!nx.length)return '';
+  const n=TIERS.map(k=>{const c=tr.filter(t=>t.tier===k).length;return c?c+' '+k:'';}).filter(Boolean).join(' · ');
+  return `<div class="card"><h2 class="stencil">Cabinet</h2>
+    <div class="tiny" style="margin-bottom:10px">${tr.length} of ${trophyList(sh).length} won${n?' · '+n:''}</div>
+    <div style="display:flex;flex-direction:column;gap:12px">
+    ${tr.map(t=>`<div style="display:flex;gap:12px;align-items:center">${medal(t.icon,t.tier)}
+      <div><div style="font-weight:900;font-size:14px">${esc(t.t)}</div><div class="tiny">${esc(t.d)}</div></div></div>`).join('')}
+    </div>
+    ${nx.length?`${tr.length?'<div class="divider"></div>':''}<div class="lbl" style="margin-bottom:8px">Closest to winning</div>
+    ${nx.map(t=>`<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;gap:10px;font-size:12px;font-weight:800;margin-bottom:4px">
+      <span>${esc(t.t)}</span><span class="mono">${t.value} of ${t.target}</span></div>
+      <div class="bar"><i style="width:${t.value/t.target*100}%"></i></div><div class="tiny" style="margin-top:3px">${esc(t.d)}</div></div>`).join('')}`:''}
+  </div>`;
+}
+const TIER={legendary:'#7c3aed',gold:'#d4a017',silver:'#9aa3ad',bronze:'#a9713f'};
 function medal(icon,tier){
   const c=TIER[tier]||TIER.bronze;
   return `<svg viewBox="0 0 44 44" width="42" height="42"><circle cx="22" cy="22" r="19" fill="${c}" opacity=".16"/><circle cx="22" cy="22" r="19" fill="none" stroke="${c}" stroke-width="2.5"/><circle cx="22" cy="22" r="12" fill="none" stroke="${c}" stroke-width="1.2" opacity=".6"/><text x="22" y="27" text-anchor="middle" font-size="15" fill="${c}">${({star:'★',crown:'♛',flame:'▲',map:'◆',target:'◎',book:'✎'})[icon]||'●'}</text></svg>`;
@@ -1223,11 +1263,11 @@ function vHome(){
       return `<div style="display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--rule)">
         <div style="flex:1;min-width:0">
           <div style="font-weight:800;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.ground||'Untitled')}</div>
-          <div class="tiny">${esc(r.date)}${(()=>{const c=conditionsText(r);return c?' · '+esc(c):''})()}${un?` · ${un} miss${un>1?'es':''} untagged`:''}</div>
+          <div class="tiny">${r.event?esc(r.event)+' · ':''}${esc(r.date)}${(()=>{const c=conditionsText(r);return c?' · '+esc(c):''})()}${un?` · ${un} miss${un>1?'es':''} untagged`:''}</div>
         </div>
         <div class="mono" style="font-weight:900;font-size:17px">${st.hit}/${st.shot}</div>
         ${un?`<button class="btn ghost sm" onclick="startEnrich('${r.id}')">Tag</button>`:''}
-        <button class="btn ghost sm" onclick="roundSheet('${r.id}')">Share</button>
+        <button class="btn ghost sm" onclick="roundSheet('${r.id}')">Open</button>
       </div>`}).join('')}
   </div>`;
   return out;
@@ -1240,6 +1280,8 @@ function roundSheet(id){
 
     ${(()=>{const o=s?breakdown(allShots(s.id).filter(x=>x.round===r.id),()=>'all')[0]:null;const t=o?splitText(o):'';
       return t?`<p style="font-size:12px;font-weight:700;margin-bottom:12px">In pairs: ${t}</p>`:''})()}
+    <label class="lbl">Event</label><input class="field" style="margin-bottom:8px" value="${esc(r.event)}" oninput="setRoundText('${id}','event',this.value)" aria-label="Event" placeholder="Optional">
+    <label class="lbl">Notes</label><textarea class="field" rows="2" style="margin-bottom:12px;resize:vertical" oninput="setRoundText('${id}','note',this.value)" aria-label="Notes" placeholder="Optional">${esc(r.note)}</textarea>
     <div class="lbl">Stands</div>
     <div style="margin-bottom:14px">
     ${r.stands.map((st,i)=>{
@@ -1250,7 +1292,7 @@ function roundSheet(id){
       return `<div style="display:flex;gap:9px;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--rule)">
         <div style="font-weight:900;font-size:13px;flex:0 0 58px">Stand ${i+1}</div>
         <div style="flex:1;min-width:0">
-          <div style="font-size:12px;font-weight:800">${esc(standSize(st))}${standThrow(st)?' · '+esc(standThrow(st).label):''}</div>
+          <div style="font-size:12px;font-weight:800">${esc(standSize(st))}${standThrow(st)?' · '+esc(standThrow(st).label):st.slots.some(x=>x.thr)?' · Mixed: '+esc([...new Set(st.slots.map(x=>(throwOf(x.thr)||{}).short).filter(Boolean))].join(', ')):''}</div>
           ${birds.length?`<div class="tiny">${esc(birds.join(' · '))}</div>`:''}
           ${st.choke?`<div class="tiny">Choke ${esc(st.choke)}</div>`:''}
         </div>
@@ -1262,6 +1304,12 @@ function roundSheet(id){
     <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareSquad('${id}')">Send to the squad</button>
     <p class="tiny" style="margin-bottom:10px">A code the others paste into Clayscore so the round joins their stats too. No account or signal needed.</p>
     <button class="btn ghost" onclick="closeSheet()">Close</button>`);
+}
+// Saves as you type without redrawing, so the keyboard keeps its place.
+function setRoundText(id,k,v){
+  const r=db.rounds.find(x=>x.id===id); if(!r)return;
+  if(v.trim())r[k]=v.trim();else delete r[k];
+  saveRound(r);
 }
 function firstRun(){
   const n=(document.getElementById('firstname').value||'').trim()||'Me';
@@ -1764,7 +1812,6 @@ function vCapture(){
       <button class="hm miss" onclick="mark('m')">Miss<small>${esc(tgtLabel)}</small></button>
     </div>
     ${missReasonRow(r)}
-    ${shotRow(r)}
 
     <div class="row" style="margin-top:12px">
       <button class="btn ghost" style="flex:1;padding:16px 8px" onclick="undo()">Undo</button>
@@ -2097,23 +2144,6 @@ function setCycle(n){
   st.editBird=null;
   saveRound(r);cycleSheet();render();   // keep the sheet open so the pattern can be seen
 }
-/* After a hit on a single: which shot broke it? One optional tap that never
-   holds up the next target. Left alone it stays unknown, not "first". */
-function shotRow(r){
-  const la=r.lastAction; if(db.mode!=='pro'||!la)return '';
-  const c=(r.scores[la.sh]||{})[la.slot]; if(!c||c.r!=='h')return '';
-  const st=r.stands.find(s=>s.slots.some(x=>x.id===la.slot)); if(!st)return '';
-  if(!twoShotSingle(r,st,st.slots.find(x=>x.id===la.slot)))return '';
-  return `<div style="display:flex;align-items:center;gap:6px;margin-top:11px">
-    <span class="tiny" style="flex:1;text-align:left">${esc(shooter(la.sh).name)}'s last hit, broken with:</span>
-    ${[1,2].map(k=>`<button class="chip ${c.barrel===k?'clay':''}" style="padding:11px 13px" onclick="setBarrel(${k})">${k===1?'1st':'2nd'} shot</button>`).join('')}</div>`;
-}
-function setBarrel(k){
-  const r=db.live,la=r&&r.lastAction; if(!la)return;
-  const c=(r.scores[la.sh]||{})[la.slot]; if(!c||c.r!=='h')return;
-  if(c.barrel===k)delete c.barrel; else c.barrel=k;
-  saveRound(r);render();
-}
 /* Never blocks. Either an open reason picker for a miss you chose to revisit, or
    a single quiet line offering to put a reason on the one you just dropped. */
 function missReasonRow(r){
@@ -2359,7 +2389,6 @@ function vRoundDone(){
     ${r.shooterIds.map(id=>{const s=roundStats(r,id);
       return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--rule)">
         <b style="font-size:14px">${esc(shooter(id).name)}</b><span class="mono" style="font-weight:900">${s.hit}/${s.shot} · ${s.pct}%</span></div>`}).join('')}
-    ${shotRow(r)}
     <button class="btn clay" style="margin-top:16px" onclick="finishRound()">Save round</button>
   </div>
   ${renderScoreboard(r,{title:'Final standings',final:true})}`;
@@ -2406,8 +2435,9 @@ function newTrophies(sh){
 function trophyPopup(list,roundId,un){
   sheet(`<h3>${list.length>1?'New awards':'New award'}</h3>
     <div style="display:flex;flex-direction:column;gap:12px;margin:12px 0 16px">
-    ${list.map(t=>`<div style="display:flex;gap:12px;align-items:center">${medal(t.icon,t.tier)}
+    ${list.slice(0,4).map(t=>`<div style="display:flex;gap:12px;align-items:center">${medal(t.icon,t.tier)}
       <div><div style="font-weight:900">${esc(t.t)}</div><div class="tiny">${esc(t.d)}</div></div></div>`).join('')}
+    ${list.length>4?`<div class="tiny">+${list.length-4} more in Stats</div>`:''}
     </div>
     <button class="btn clay" style="margin-bottom:8px" onclick="closeSheet();shareRound('${roundId}')">Share this round</button>
     <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareSquad('${roundId}')">Send to the squad</button>
@@ -2611,8 +2641,7 @@ function shotStats(shots){
   const why=[0,1].map(k=>{const c={};let n=0;
     shots.forEach(x=>{if(x.pairPos===k&&x.res==='m'&&x.why&&x.why!=='Unsure'){c[x.why]=(c[x.why]||0)+1;n++;}});
     const t=Object.entries(c).sort((a,b)=>b[1]-a[1])[0];return n>=MIN_N&&t?{why:t[0],n:t[1],of:n}:null;});
-  const singles=[1,2].map(k=>shots.filter(x=>x.barrel===k).length);
-  return Object.assign(o,{pos:pos,firm:firm,weaker:o.first===o.second?null:o.first>o.second?1:0,why:why,singles:singles});
+  return Object.assign(o,{pos:pos,firm:firm,weaker:o.first===o.second?null:o.first>o.second?1:0,why:why});
 }
 function shotVerdict(s){
   if(s.pairs<MIN_N)return 'Only '+s.pairs+' complete pair'+(s.pairs===1?'':'s')+' so far, which is too few to compare the shots.';
@@ -2622,19 +2651,106 @@ function shotVerdict(s){
     :'You have dropped the '+n+' shot slightly more often ('+a+' pairs against '+b+'), but that could still be chance.';
 }
 function shotCard(shots,base){
-  const s=shotStats(shots),sg=s.singles[0]+s.singles[1];
-  if(!s.pos[0].n&&!s.pos[1].n&&!sg)return '';
+  const s=shotStats(shots);
+  if(!s.pos[0].n&&!s.pos[1].n)return '';
   const box=(n,l)=>`<div class="stat"><b class="mono">${n}</b><span>${l}</span></div>`;
   return `<div class="card"><h2 class="stencil">First or second shot</h2>
-    ${s.pos[0].n||s.pos[1].n?`
     ${s.pos[0].n?barRow('First shot of a pair',s.pos[0],base):''}${s.pos[1].n?barRow('Second shot of a pair',s.pos[1],base):''}
     ${s.pairs?`<div class="muted" style="margin-bottom:10px">${esc(shotVerdict(s))}</div>
     <div class="grid2" style="margin-bottom:8px">${box(s.both,'Both hit')}${box(s.none,'Both missed')}${box(s.first,'Only 1st hit')}${box(s.second,'Only 2nd hit')}</div>`:''}
-    ${s.why.map((w,k)=>w?`<div class="tiny" style="margin-top:4px">${k?'Second':'First'}-shot misses are most often <b>${esc(w.why)}</b> (${w.n} of ${w.of} with a reason).</div>`:'').join('')}`:''}
-    ${sg?`${s.pos[0].n?'<div class="divider"></div>':''}<div class="lbl" style="margin-bottom:6px">Singles you broke</div>
-      <div class="grid2">${box(s.singles[0],'With 1st shot')}${box(s.singles[1],'With 2nd shot')}</div>
-      <div class="tiny" style="margin-top:6px">From the ${sg} hit${sg===1?'':'s'} where you recorded which shot it was.</div>`:''}
+    ${s.why.map((w,k)=>w?`<div class="tiny" style="margin-top:4px">${k?'Second':'First'}-shot misses are most often <b>${esc(w.why)}</b> (${w.n} of ${w.of} with a reason).</div>`:'').join('')}
   </div>`;
+}
+/* WAS THE STAND HARD, OR WAS IT ME? Only targets that this shooter AND someone
+   else in the squad both shot. Each target counts once however many others shot
+   it, so a big squad on one stand cannot tilt the comparison. Left out: ABT, where
+   every clay flies differently, and the skeet option, which each gun chooses. */
+function squadCompare(sh){
+  const all=[],pres={},stands=[];const rounds=new Set();
+  db.rounds.forEach(r=>{
+    if((r.discipline||'sporting')==='abt'||!r.scores[sh])return;
+    r.stands.forEach((st,si)=>{const mine=[];
+      st.slots.forEach((sl,i)=>{
+        if(sl.element==='option')return;
+        const c=r.scores[sh][sl.id]; if(!c||!c.r)return;
+        const o=r.shooterIds.filter(id=>id!==sh).map(id=>r.scores[id]&&r.scores[id][sl.id]).filter(x=>x&&x.r);
+        if(!o.length)return;
+        const t={me:c.r==='h'?1:0,them:o.filter(x=>x.r==='h').length/o.length};
+        all.push(t);mine.push(t);rounds.add(r.id);
+        const p=presFor(st,i); if(p)(pres[p]=pres[p]||[]).push(t);
+      });
+      if(mine.length>=3)stands.push(Object.assign({label:(r.ground||'Untitled')+', stand '+(si+1),date:r.date},squadSum(mine)));
+    });
+  });
+  if(!all.length)return null;
+  return Object.assign(squadSum(all),{rounds:rounds.size,
+    pres:Object.entries(pres).filter(([k,a])=>a.length>=MIN_N).map(([k,a])=>Object.assign({k:k},squadSum(a))).sort((a,b)=>a.diff-b.diff),
+    hard:stands.filter(x=>x.them<=.5&&x.me<=.5).sort((a,b)=>(a.them+a.me)-(b.them+b.me)).slice(0,3)});
+}
+function squadSum(a){
+  const n=a.length,m=a.reduce((t,x)=>t+x.me,0)/n,o=a.reduce((t,x)=>t+x.them,0)/n,d=m-o;
+  const v=n>1?a.reduce((t,x)=>t+Math.pow(x.me-x.them-d,2),0)/(n-1):0;
+  return {n:n,me:m,them:o,diff:d,firm:n>=20&&Math.abs(d)>1.96*Math.sqrt(v/n)};
+}
+function squadVerdict(q){
+  const p=Math.abs(Math.round(q.diff*100));
+  if(q.n<20)return 'Only '+q.n+' shared target'+(q.n===1?'':'s')+' so far, which is too few to compare fairly.';
+  if(!p)return 'On the same targets, you and the squad are level.';
+  const w=q.diff<0?'behind':'ahead of';
+  return 'On the same targets you are '+p+' point'+(p===1?'':'s')+' '+w+' the squad'+(q.firm?'.':', but that could still be chance.');
+}
+function squadCard(sh){
+  const q=squadCompare(sh); if(!q)return '';
+  const pc=x=>Math.round(x*100)+'%';
+  const row=(l,x)=>`<div style="display:flex;gap:10px;align-items:baseline;padding:7px 0;border-bottom:1px solid var(--rule)">
+    <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:12px">${esc(l)}</div><div class="tiny">You ${pc(x.me)} · squad ${pc(x.them)} · ${x.n} targets</div></div>
+    ${x.date?`<div class="tiny">${esc(x.date)}</div>`:`<div class="mono" style="font-weight:900;font-size:14px;color:${x.firm?(x.diff<0?'var(--miss)':'var(--hit)'):'var(--muted)'}">${x.diff>0?'+':''}${Math.round(x.diff*100)}</div>`}</div>`;
+  return `<div class="card"><h2 class="stencil">You against the squad</h2>
+    <div class="grid3" style="margin-bottom:10px">
+      <div class="stat"><b class="mono">${pc(q.me)}</b><span>You</span></div>
+      <div class="stat"><b class="mono">${pc(q.them)}</b><span>Squad</span></div>
+      <div class="stat"><b class="mono">${q.n}</b><span>Same targets</span></div></div>
+    <div class="muted" style="margin-bottom:10px">${esc(squadVerdict(q))}</div>
+    ${q.pres.length?`<div class="lbl" style="margin-bottom:2px">By presentation, worst first</div>${q.pres.slice(0,6).map(x=>row(x.k,x)).join('')}`:''}
+    ${q.hard.length?`<div class="lbl" style="margin:12px 0 2px">Hard for everyone</div>${q.hard.map(x=>row(x.label,x)).join('')}`:''}
+    <div class="tiny" style="margin-top:8px">This separates a hard stand from a bad one of yours. It depends on who you shoot with, so it is not a measure of how good you are.${q.pres.length?' Grey gaps could be chance, or rest on too few targets.':''}</div>
+  </div>`;
+}
+/* "42% on crossers" says where. "Behind on 5 of 6 crossers" says what to change.
+   "Unsure" is not a cause, so it is counted but never named as the pattern. */
+function missPatterns(shots,keyFn){
+  const g={};
+  shots.forEach(x=>{const k=x.res==='m'&&x.why?keyFn(x):null; if(k)(g[k]=g[k]||[]).push(x.why);});
+  return Object.entries(g).map(([k,a])=>{
+    const c={};const known=a.filter(w=>w!=='Unsure');known.forEach(w=>c[w]=(c[w]||0)+1);
+    const t=Object.entries(c).sort((x,y)=>y[1]-x[1]),n=known.length;
+    const clear=n>=MIN_N&&t[0][1]/n>=.5&&!(t[1]&&t[1][1]===t[0][1]);
+    return {k:k,known:n,unsure:a.length-n,why:clear?t[0][0]:null,n:clear?t[0][1]:0,few:n<MIN_N};
+  }).sort((a,b)=>(!!b.why-!!a.why)||b.n/b.known-a.n/a.known||b.known-a.known);
+}
+function missCard(shots){
+  const p=missPatterns(shots,x=>x.pres),d=missPatterns(shots,x=>x.dist).filter(x=>x.why);
+  const few=p.filter(x=>x.few&&x.known).length,none=p.filter(x=>!x.few&&!x.why),hit=p.filter(x=>x.why);
+  if(!hit.length&&!none.length&&!d.length&&!few)return '';
+  const row=x=>`<div style="padding:8px 0;border-bottom:1px solid var(--rule)">
+    <div style="font-weight:800;font-size:13px">${esc(x.k)}</div>
+    <div style="font-size:12px;font-weight:700;color:var(--clay)">${esc(x.why)} on ${x.n} of ${x.known}${x.unsure?` <span class="tiny">(+${x.unsure} unsure)</span>`:''}</div>
+    ${advice(x.why)?`<div class="tiny" style="margin-top:2px">${esc(advice(x.why))}</div>`:''}</div>`;
+  return `<div class="card"><h2 class="stencil">Miss patterns</h2>
+    ${hit.map(row).join('')}${d.map(x=>row(Object.assign({},x,{k:x.k+' targets'}))).join('')}
+    ${none.length?`<div class="tiny" style="margin-top:8px">No single cause on ${esc(none.map(x=>x.k).join(', '))}.</div>`:''}
+    ${few?`<div class="tiny" style="margin-top:8px">${few} presentation${few===1?' has':'s have'} fewer than ${MIN_N} misses with a reason, which is too few to call.</div>`:''}
+    <div class="tiny" style="margin-top:8px">Something to check with a coach, not a diagnosis.</div></div>`;
+}
+/* Each ground: the average round beside the pooled figure, so one disaster
+   cannot hide inside a big total. */
+function groundStats(sh){
+  const g={};
+  db.rounds.forEach(r=>{const t=roundStats(r,sh),k=gkey(r.ground); if(!t.shot||!k)return;
+    (g[k]=g[k]||[]).push({date:r.date,pct:t.pct,hit:t.hit,shot:t.shot});});
+  Object.keys(g).forEach(k=>{const a=g[k];
+    g[k]={n:a.length,avg:Math.round(a.reduce((t,x)=>t+x.pct,0)/a.length),best:a.reduce((x,y)=>y.pct>x.pct?y:x),last:a.map(x=>x.date).sort().pop()};});
+  return g;
 }
 function pctCol(p){return p>=.75?'var(--hit)':p>=.55?'var(--clay)':'var(--miss)';}
 function barRow(label,o,base){
@@ -3078,13 +3194,13 @@ function vAnalysis(){
   </div>`;
 
   const car=careerPct(s.id);
-  const byGround=breakdown(shots,x=>x.ground==='—'?null:x.ground);
+  const named={};db.grounds.forEach(g=>named[gkey(g)]=g);   // one row however it was typed
+  const byGround=breakdown(shots,x=>x.ground==='—'?null:named[gkey(x.ground)]||(named[gkey(x.ground)]=x.ground.trim()));
   const misses=shots.filter(x=>x.res==='m');
   const tagged=misses.filter(x=>x.why&&x.why!=='Unsure');
   const whyCount={}; tagged.forEach(x=>whyCount[x.why]=(whyCount[x.why]||0)+1);
   const whys=Object.entries(whyCount).sort((a,b)=>b[1]-a[1]);
   const riv=rivalries(s.id);
-  const tr=trophies(s.id);
 
   /* ORDER OF THIS SCREEN, most useful first:
        1. Form      - am I improving? the single question people open stats for
@@ -3153,6 +3269,9 @@ function vAnalysis(){
     </div>`;
   }
 
+  if(db.mode==='pro')out+=missCard(shots);
+  out+=squadCard(s.id);
+
   if(db.mode==='pro'){
     const plan=practicePlan(shots,car/100);
     if(plan.length)out+=`<div class="card dark"><h2 class="stencil">Practice plan</h2>
@@ -3189,7 +3308,7 @@ function vAnalysis(){
 
   if(byGround.length){
     out+=`<div class="card"><h2 class="stencil">By ground</h2>
-      ${byGround.map(g=>barRow(g.k,g,car/100)).join('')}
+      ${(gs=>byGround.map(g=>{const x=gs[gkey(g.k)];return barRow(g.k,g,car/100)+(x?`<div class="tiny" style="margin:-6px 0 12px">${x.n} round${x.n===1?'':'s'}${x.n>1?` · average round ${x.avg}%`:''} · best ${x.best.hit}/${x.best.shot} (${x.best.pct}%) on ${esc(x.best.date)}${x.n>1?` · last shot ${esc(x.last)}`:''}</div>`:'');}).join(''))(groundStats(s.id))}
       <div class="tiny">Black line = your career average. Bracket = the range your true ability plausibly sits in.</div>
     </div>`;
   }
@@ -3211,7 +3330,7 @@ function vAnalysis(){
 
     const byDist=breakdown(shots,x=>x.dist).sort((a,b)=>BANDS.indexOf(a.k)-BANDS.indexOf(b.k));
     if(byDist.length)out+=`<div class="card"><h2 class="stencil">By distance</h2>
-      ${byDist.map(d=>barRow(d.k+' — '+BAND_HINT[d.k],d,car/100)).join('')}</div>`;
+      ${byDist.map(d=>barRow(d.k+(BAND_HINT[d.k]?' — '+BAND_HINT[d.k]:''),d,car/100)).join('')}</div>`;
 
     const byWind=breakdown(shots,x=>x.wind);
     const byLight=breakdown(shots,x=>x.light);
@@ -3277,11 +3396,7 @@ function vAnalysis(){
     <div class="tiny" style="margin-top:8px">Compared on percentage, so it's fair when you shoot different totals.</div>
   </div>`;
 
-  if(tr.length)out+=`<div class="card"><h2 class="stencil">Cabinet</h2>
-    <div style="display:flex;flex-direction:column;gap:12px">
-    ${tr.map(t=>`<div style="display:flex;gap:12px;align-items:center">${medal(t.icon,t.tier)}
-      <div><div style="font-weight:900;font-size:14px">${esc(t.t)}</div><div class="tiny">${esc(t.d)}</div></div></div>`).join('')}
-    </div></div>`;
+  out+=cabinet(s.id);
 
   if(db.mode==='simple')out+=`<div class="tiny" style="text-align:center">Want presentation breakdowns and a practice plan? <button style="color:var(--clay);font-weight:800" onclick="db.mode='pro';save();render()">Switch to Pro</button></div>`;
   return out;
@@ -3303,7 +3418,7 @@ function practicePlan(shots,base){
   const ss=shotStats(shots);
   if(ss.firm)out.push({t:(ss.weaker?'Second':'First')+' shot of a pair',d:shotVerdict(ss)});
   breakdown(shots,x=>x.dist).filter(d=>d.n>=MIN_N*2&&d.hi<base).slice(0,1).forEach(d=>
-    out.push({t:d.k+' targets',d:`${Math.round(d.p*100)}% on birds ${BAND_HINT[d.k]}, over ${d.n} targets — below your average even allowing for the sample size.`}));
+    out.push({t:d.k+' targets',d:`${Math.round(d.p*100)}% on birds ${BAND_HINT[d.k]||'marked '+d.k}, over ${d.n} targets — below your average even allowing for the sample size.`}));
   const tagged=shots.filter(x=>x.res==='m'&&x.why&&x.why!=='Unsure');
   if(tagged.length>=8){
     const t={};tagged.forEach(x=>t[x.why]=(t[x.why]||0)+1);
@@ -3490,7 +3605,8 @@ function vSettings(){
     ${db.rounds.length?db.rounds.slice().sort((a,b)=>b.createdAt-a.createdAt).map(r=>{
       const st=s?roundStats(r,s.id):{hit:0,shot:0};
       return `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--rule)">
-        <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:13px">${esc(r.ground||'Untitled')}</div><div class="tiny">${esc(r.date)} · ${st.hit}/${st.shot}</div></div>
+        <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:13px">${esc(r.ground||'Untitled')}</div><div class="tiny">${r.event?esc(r.event)+' · ':''}${esc(r.date)} · ${st.hit}/${st.shot}</div></div>
+        <button class="btn ghost sm" onclick="roundSheet('${r.id}')">Open</button>
         <button class="btn ghost sm" style="color:var(--miss)" onclick="confirmSheet('Delete round?','This cannot be undone.','Delete',()=>delRound('${r.id}'))">Delete</button>
       </div>`}).join(''):'<div class="muted">No saved rounds yet.</div>'}
   </div>
@@ -4171,6 +4287,14 @@ ${whyRows.length?`<h2>Why you miss</h2>
 <tbody>${whyRows.map(([w,n])=>`<tr><td>${esc(w)}</td><td class="n">${n}</td><td class="n">${Math.round(n/tagged.length*100)}%</td></tr>`).join('')}</tbody></table>
 <p class="note">Based on ${tagged.length} diagnosed misses. ${misses.length-tagged.length} further miss${misses.length-tagged.length===1?' is':'es are'} untagged or recorded as unsure and excluded.</p>`:''}
 
+${(()=>{const p=missPatterns(shots,x=>x.pres).filter(x=>x.why);return p.length?`<h2>Miss patterns</h2>
+<table><thead><tr><th>Presentation</th><th>Usual cause</th><th class="n">Misses</th></tr></thead>
+<tbody>${p.map(x=>`<tr><td>${esc(x.k)}</td><td>${esc(x.why)}</td><td class="n">${x.n} of ${x.known}</td></tr>`).join('')}</tbody></table>
+<p class="note">Only where one cause explains at least half of ${MIN_N} or more misses with a reason. Something to check with a coach, not a diagnosis.</p>`:''})()}
+
+${(()=>{const q=squadCompare(s.id);return q?`<h2>Against the squad, same targets</h2>
+<p>You ${Math.round(q.me*100)}%, squad ${Math.round(q.them*100)}%, over ${q.n} targets. ${esc(squadVerdict(q))}</p>`:''})()}
+
 ${(()=>{if(tagged.length<5)return'';const dc=diagnosisConfidence(s.id);
   return `<h2>Reliability of these diagnoses</h2>
   <p><b>${esc({good:'Good grounds for trusting them',mixed:'Mixed evidence',weak:'Weak grounds for trusting them',unknown:'Not yet judgeable'}[dc.level])}</b></p>
@@ -4325,8 +4449,39 @@ var V1_PRES={'Crosser (L→R)':'Crosser L→R','Crosser (R→L)':'Crosser R→L'
   'Looper (L→R)':'Looper L→R','Looper (R→L)':'Looper R→L',
   'Rabbit (L→R)':'Rabbit L→R','Rabbit (R→L)':'Rabbit R→L',
   'Springing Teal (L→R)':'Teal L→R','Springing Teal (R→L)':'Teal R→L',
-  'Quartering In (L→R)':'Quartering L→R','Quartering In (R→L)':'Quartering R→L',
-  'Quartering Away (L→R)':'Quartering L→R','Quartering Away (R→L)':'Quartering R→L'};
+  'Dropper (L→R)':'Dropper L→R','Dropper (R→L)':'Dropper R→L',
+  'Quartering In (L→R)':'Quartering In L→R','Quartering In (R→L)':'Quartering In R→L',
+  'Quartering Away (L→R)':'Quartering Away L→R','Quartering Away (R→L)':'Quartering Away R→L'};
+/* v1's pair types, and its longer name for one miss reason. */
+var V1_THROW={single:'single',simo:'sim',onreport:'report',following:'following'};
+function v1Why(x){return x==='Lost sight of it'?'Lost it':x;}
+/* v1 chose the pair type per PAIR, so one stand can mix them. It is kept on each
+   target, and on the stand as well when the whole stand was thrown one way. */
+function v1Pairs(slots,ns){
+  ns.slots.forEach((n,i)=>{
+    const o=slots[i],k=V1_THROW[o.pairType]; if(!k)return;
+    n.thr=k; delete n.pp; delete n.pk;
+    const g=o.pairId?slots.filter(x=>x.pairId===o.pairId):[];
+    if(k!=='single'&&g.length===2){n.pp=g.indexOf(o);n.pk=o.pairId;}
+  });
+  const a=ns.slots,k=a[0]&&a[0].thr;
+  if(k&&a.every((n,i)=>n.thr===k&&(k==='single'||(n.pp===i%2&&(i%2===0||a[i-1].pk===n.pk)))))ns.throwType=k;
+}
+/* Rounds imported before pair types came across are completed in place when v1
+   is imported again. Only blanks and labels the old import wrote are touched:
+   anything corrected by hand since then is left alone. */
+function v1Repair(r,h){
+  const vs=(h.stands||[]).filter(x=>(x.slots||[]).length);
+  if(vs.length!==r.stands.length||vs.some((x,i)=>x.slots.length!==r.stands[i].slots.length))return false;
+  const was=JSON.stringify(r);
+  vs.forEach((x,i)=>{const st=r.stands[i];
+    x.slots.forEach((o,j)=>{const n=st.slots[j];
+      if(n.pres===String(o.presentation).replace(/ (In|Away)(?= \()/,'').replace(/[()]/g,''))n.pres=v1Pres(o.presentation);});
+    if(!st.throwType&&!st.slots.some(n=>n.thr))v1Pairs(x.slots,st);});
+  const ev=(h.event||'').trim(),nt=(h.notes||'').trim();
+  if(!r.event&&ev&&r.note===[ev,nt].filter(Boolean).join(' — ')){r.event=ev;if(nt)r.note=nt;else delete r.note;}
+  return JSON.stringify(r)!==was;
+}
 /* Only the directional names map cleanly onto v2's list. A plain "Incomer" or
    "Quartering Away" from before v1 had direction variants is kept exactly as it
    was recorded - we genuinely do not know which way that bird was going, and
@@ -4336,7 +4491,7 @@ function v1Dist(x){ if(!x)return null; return x==='Medium'?'Mid':x; }
 
 function mergeV1(p){
   const idFor={};
-  let added=0, dup=0, guests=0, targets=0, reasons=0, skippedCells=0;
+  let added=0, dup=0, fixed=0, guests=0, targets=0, reasons=0, skippedCells=0;
   const profiles=p.profiles||p.shooters||[];   // v1 uses profiles; tolerate either
 
   function ensureShooter(v1id,fallbackName){
@@ -4366,15 +4521,16 @@ function mergeV1(p){
   }
 
   (p.history||[]).forEach(h=>{
-    if(db.rounds.some(x=>x.legacyId&&x.legacyId===h.id)){dup++;return;}
+    const had=db.rounds.find(x=>x.legacyId&&x.legacyId===h.id);
+    if(had){dup++;if(v1Repair(had,h))fixed++;return;}
     const r=newRound();
     r.legacyId=h.id;
     r.discipline='sporting';                       // v1 recorded ESP only
     r.date=(h.date||'').slice(0,10)||r.date;
     r.ground=h.ground||h.location||'';
     r.createdAt=h.createdAt||r.createdAt;
-    const note=[h.event,h.notes].map(x=>(x||'').trim()).filter(Boolean).join(' — ');
-    if(note)r.note=note;
+    if((h.event||'').trim())r.event=h.event.trim();
+    if((h.notes||'').trim())r.note=h.notes.trim();
 
     // squad: everyone named on the round OR carrying scores, so a shooter whose
     // profile was later deleted still keeps their card
@@ -4391,7 +4547,7 @@ function mergeV1(p){
         ns.slots.push(nsl);
         slotMap[sl.id]=nsl.id;
       });
-      if(ns.slots.length)r.stands.push(ns);
+      if(ns.slots.length){v1Pairs(st.slots,ns);r.stands.push(ns);}
     });
 
     // THE SCORES: hits[shooterId][standId][slotId]
@@ -4407,7 +4563,7 @@ function mergeV1(p){
           c.r=(res==='miss')?'m':'h';
           if(res==='hit1')c.barrel=1;              // kept for DTL later; ESP scores 1 either way
           else if(res==='hit2')c.barrel=2;
-          const why=val.missReason;
+          const why=v1Why(val.missReason);
           if(c.r==='m'&&why){
             c.why=why; c.whyAuto=false; c.whySrc='v1';
             if(why!=='Unsure')reasons++;      // "Unsure" is an answer, not a diagnosis
@@ -4463,6 +4619,7 @@ function mergeV1(p){
   let msg=bits.join(', ')+' imported. '+reasons+' diagnosed miss'+(reasons===1?'':'es')+' came with them.';
   if(guests)msg+=' '+guests+' shooter'+(guests===1?' had no':'s had no')+' profile left in v1 and came in as "Unknown v1 shooter" — rename them under Settings → Shooters.';
   if(dup)msg+=' '+dup+' round'+(dup===1?' was':'s were')+' already here and skipped.';
+  if(fixed)msg+=' '+fixed+' of those '+(fixed===1?'was':'were')+' brought up to date with pair types, quartering in or away, and event names.';
   if(skippedCells)msg+=' '+skippedCells+' cell'+(skippedCells===1?'':'s')+' could not be read and were left out.';
   msg+=' Nothing in v1 was changed or deleted.';
   notice('Import complete',msg);
@@ -4695,7 +4852,7 @@ var CARD_WORDS={
   count:['targets','target','birds','clays'], skip:['followed','stand','station','peg','trap','bird','clay']
 };
 var CARD_PRES={crosser:'Crosser',incomer:'Incomer',outgoer:'Outgoer',quartering:'Quartering',teal:'Teal',
-  looper:'Looper',rabbit:'Rabbit',driven:'Driven',overhead:'Overhead',dropping:'Dropping'};
+  looper:'Looper',rabbit:'Rabbit',driven:'Driven',overhead:'Overhead',dropping:'Dropper'};
 var CARD_NUMS={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10};
 function editDistance(a,b){
   let p=Array.from({length:b.length+1},(_,i)=>i);
@@ -5225,6 +5382,10 @@ function compCheckView(){
 ============================================================================= */
 function boot(){
   load();
+  if(!db.trophySet){       // the fuller cabinet: what is already won is not announced as new
+    const s=me(); if(s)db.seenTrophies=trophies(s.id).map(t=>t.t+'|'+t.tier);
+    db.trophySet=2;save();
+  }
   if(db.view==='enrich'&&!enr)db.view='home';
   if(db.view==='check'&&!chk)db.view='home';   // a blind check must never resume half-done
   if(db.view==='setup'&&!db.live)draft=null;
