@@ -1,4 +1,6 @@
-const CACHE_NAME = 'clayscore-v48';
+const CACHE_NAME = 'clayscore-v49';
+// the menu card reader (about 7MB) is filled by the page and kept across releases
+const OCR_CACHE = 'clayscore-ocr-v1';
 // v2 has no CSS/icon/JS framework dependencies - the only external asset is
 // html2canvas for the share card, and the app degrades gracefully without it.
 const ASSETS = [
@@ -24,7 +26,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME && k !== OCR_CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

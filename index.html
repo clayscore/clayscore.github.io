@@ -195,6 +195,8 @@ nav svg{width:19px;height:19px}
      greys the file out in the picker and it cannot be chosen. Filtering here
      buys nothing - the file is validated when it is read. -->
 <input type="file" id="importer" style="display:none" onchange="importBackup(this.files[0])">
+<input type="file" id="cardcam" accept="image/*" capture="environment" style="display:none" onchange="cardPhoto(this.files[0])">
+<input type="file" id="cardfile" accept="image/*" style="display:none" onchange="cardPhoto(this.files[0])">
 
 <script>
 /* =============================================================================
@@ -209,12 +211,15 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v48';
+var APP_VERSION='v49';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
-const PRESENTATIONS=['Crosser L→R','Crosser R→L','Incomer L→R','Incomer R→L','Outgoer L→R','Outgoer R→L',
-  'Quartering L→R','Quartering R→L','Teal L→R','Teal R→L','Looper L→R','Looper R→L','Rabbit L→R','Rabbit R→L','Driven','Overhead'];
+/* Plain names (no arrow) are for cards that name the bird but not its direction. */
+const PRESENTATIONS=['Crosser','Crosser L→R','Crosser R→L','Incomer','Incomer L→R','Incomer R→L','Outgoer','Outgoer L→R','Outgoer R→L',
+  'Quartering','Quartering L→R','Quartering R→L','Quartering Away','Quartering Away L→R','Quartering Away R→L',
+  'Quartering In','Quartering In L→R','Quartering In R→L','Teal','Teal L→R','Teal R→L','Looper','Looper L→R','Looper R→L',
+  'Rabbit','Rabbit L→R','Rabbit R→L','Driven','Overhead'];
 
 function blank(){return{
   v:2,
@@ -1623,6 +1628,7 @@ function vCapture(){
         <button class="btn" style="flex:1;padding:16px 8px" onclick="finishSheet()">Finish</button>
       </div>
     </div>
+    ${cardPanel(r,st)}
     ${ssPanel(r,st)}`;
   }
   if(!slot){advance(r);save();return vCapture();}
@@ -1701,6 +1707,7 @@ function vCapture(){
       ${c?esc(c)+' · re-check':'Conditions not recorded · tap to fetch'}</button>`})()}
   </div>
 
+  ${cardPanel(r,st)}
   ${renderScoreboard(r)}
   ${isSuperSporting(r)?ssPanel(r,st)
     :isABT(r)?abtPanel(r,st,slot,sh)
@@ -2273,7 +2280,8 @@ function vRoundDone(){
 }
 function finishRound(){
   const r=db.live; r.editMiss=null;
-  db.rounds.push(r); db.live=null;
+  r.stands.forEach(st=>{delete st.card;cardForget(st.id);});   // photos are only for the round being shot
+  db.rounds.push(r); db.live=null; cardSweep();
   countShots(r);
   save(); autoBackup();
   const s=me();
@@ -3243,10 +3251,12 @@ function vSettings(){
   </div>
 
   <div class="card"><h2 class="stencil">Grounds</h2>
-    ${db.grounds.length?db.grounds.map((g,i)=>`<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--rule)">
-      <div style="flex:1;font-weight:800;font-size:13px">${esc(g)}</div>
+    ${db.grounds.length?`<div class="tiny" style="margin-bottom:6px">Tap a name to edit it. Past rounds and stats change with it.</div>`+db.grounds.map((g,i)=>`<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--rule)">
+      <input class="field" style="flex:1;min-width:0" aria-label="Ground name" value="${esc(g)}" onchange="renameGround(${i},this.value)">
       <button class="btn ghost sm" style="color:var(--miss)" onclick="db.grounds.splice(${i},1);save();render()">Remove</button>
     </div>`).join(''):'<div class="muted">Grounds are remembered automatically as you type them.</div>'}
+    <div class="row" style="margin-top:10px"><input class="field" id="groundname" placeholder="Add a ground">
+      <button class="btn sm" onclick="addGround()">Add</button></div>
   </div>
 
   ${db.mode==='pro'?`
@@ -4073,6 +4083,8 @@ function eraseAll(){
   const keep={dark:db.dark,glove:db.glove,mode:db.mode,autoBackup:db.autoBackup};
   db=blank();
   Object.assign(db,keep);          // display and safety preferences survive
+  Object.keys(cardUrls).forEach(cardForget);
+  cardStore('readwrite',s=>s.clear()).catch(()=>{});
   save();render();
   notice('Erased','Everything has been deleted. Your display settings were kept.');
 }
@@ -4333,6 +4345,453 @@ async function storageInfo(){
 }
 
 /* =============================================================================
+   MENU CARDS - photograph the card at a stand and read the stand off it.
+
+   Three decisions worth knowing about:
+   - Photos live in IndexedDB, never in localStorage. localStorage holds about
+     5MB and save() swallows a full-disk error, so a few photos in there would
+     silently stop scores being saved.
+   - Reading happens on the phone (Tesseract, served from ./ocr). No photo is
+     uploaded, and it works without signal once the reader has been fetched.
+   - What was read is always shown for checking before it touches the stand. OCR
+     misreads, and a wrong target count would delete or invent targets. Anything
+     the card did not say is left as it was rather than guessed.
+============================================================================= */
+var OCR_CACHE='clayscore-ocr-v1';          // must match sw.js, which preserves it
+var OCR_FILES=['ocr/tesseract.min.js','ocr/worker.min.js','ocr/tesseract-core-simd-lstm.wasm.js','ocr/eng.traineddata.gz'];
+var cardUrls={}, cardJob=0, cardStandId=null, cardDraft=null;
+
+function cardStore(mode,fn){
+  return new Promise((ok,no)=>{
+    const q=indexedDB.open('clayscore_cards',1);
+    q.onupgradeneeded=()=>q.result.createObjectStore('cards');
+    q.onerror=()=>no(q.error);
+    q.onsuccess=()=>{
+      const d=q.result,tx=d.transaction('cards',mode),rq=fn(tx.objectStore('cards'));
+      tx.oncomplete=()=>{d.close();ok(rq&&rq.result);};
+      tx.onerror=tx.onabort=()=>{d.close();no(tx.error);};
+    };
+  });
+}
+function cardForget(id){if(cardUrls[id])URL.revokeObjectURL(cardUrls[id]);delete cardUrls[id];}
+async function cardUrl(id){
+  if(cardUrls[id])return cardUrls[id];
+  const b=await cardStore('readonly',s=>s.get(id));
+  if(!b)return null;
+  return cardUrls[id]=cardUrls[id]||URL.createObjectURL(b);
+}
+/* A photo is only a means to an end: it goes as soon as its details are saved to
+   the stand, and anything left over goes when the round does. */
+async function cardSweep(){
+  try{
+    const keep=new Set();
+    if(db.live)db.live.stands.forEach(st=>{if(st.card)keep.add(st.id);});
+    const ids=await cardStore('readonly',s=>s.getAllKeys());
+    const gone=ids.filter(id=>!keep.has(id));
+    if(gone.length)await cardStore('readwrite',s=>{gone.forEach(id=>s.delete(id));});
+  }catch(e){}
+}
+// fetch the reader once, in the background, so it is there at a ground with no signal
+async function ocrWarm(){
+  try{
+    if(!window.caches||(navigator.connection&&navigator.connection.saveData))return;
+    const c=await caches.open(OCR_CACHE);
+    for(const f of OCR_FILES)if(!await c.match(f))await c.add(f);
+  }catch(e){}
+}
+
+function liveStand(id){return db.live&&db.live.stands.find(s=>s.id===id);}
+function cardReadable(r){return (r.discipline||'sporting')==='sporting';}
+function cardPick(standId,src){
+  cardStandId=standId;
+  const el=document.getElementById(src==='camera'?'cardcam':'cardfile');
+  el.value='';el.click();
+}
+function cardSummary(st){
+  const th=standThrow(st);
+  const birds=(st.birds||[]).slice(0,standCycle(st)).map((b,i)=>b&&b.pres?LETTER[i]+' '+b.pres:null).filter(Boolean);
+  return [standSize(st),th?th.label:null].concat(birds).filter(Boolean).join(' · ');
+}
+function cardPanel(r,st){
+  if(isSkeet(r)||isABT(r))return '';       // fixed by rule - there is no menu card
+  const read=cardReadable(r);
+  const pick=(a,b)=>`<div class="row"><button class="btn ghost sm" style="flex:1" onclick="cardPick('${st.id}','camera')">${a}</button>
+      <button class="btn ghost sm" style="flex:1" onclick="cardPick('${st.id}','file')">${b}</button></div>`;
+  if(!st.card)return `<div class="card" style="padding:12px"><h2 class="stencil">Menu card</h2>
+    ${read&&st.cardRead?`<div style="font-size:12px;font-weight:700;margin-bottom:6px">${esc(cardSummary(st))}</div>`:''}
+    <div class="tiny" style="margin-bottom:9px">${read&&st.cardRead?'Read from the card and saved. The photo has been deleted.':read?'Photograph the card and the app fills in this stand from it. You check it, then the photo is deleted.'
+      :'Keep a photo of the board with this stand until the round is finished. The menu itself is still entered below.'}</div>
+    ${pick('Take photo','Choose photo')}</div>`;
+  const u=cardUrls[st.id];
+  if(!u&&u!==null)cardUrl(st.id).then(x=>{if(!x)cardUrls[st.id]=null;render();}).catch(()=>{cardUrls[st.id]=null;});
+  return `<div class="card" style="padding:12px"><h2 class="stencil">Menu card</h2>
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:9px">
+      ${u?`<button onclick="cardView('${st.id}')" aria-label="View menu card"><img src="${u}" alt="Menu card" style="width:64px;height:64px;object-fit:cover;border-radius:8px;display:block"></button>`:''}
+      <div style="flex:1;min-width:0;font-size:12px;font-weight:700">${read?esc(cardSummary(st)):'Photo saved with this stand.'}</div>
+      ${read&&u?`<button class="btn sm clay" style="flex:0 0 auto;width:auto" onclick="cardReread('${st.id}')">Read card</button>`:''}
+    </div>
+    ${pick('Retake','Replace')}</div>`;
+}
+async function cardView(id){
+  let u=null; try{u=await cardUrl(id);}catch(e){}
+  if(!u){notice('Photo not here','Menu card photos stay on the phone that took them. They are deleted once the stand is saved or the round is finished.');return;}
+  sheet(`<img src="${u}" alt="Menu card" style="width:100%;border-radius:10px;display:block;margin-bottom:12px">
+    ${liveStand(id)?`<button class="btn ghost" style="margin-bottom:8px;color:var(--miss)" onclick="cardRemove('${id}')">Remove photo</button>`:''}
+    <button class="btn" onclick="closeSheet()">Close</button>`);
+}
+async function cardRemove(id){
+  const st=liveStand(id); if(st){delete st.card;saveRound(db.live);}
+  cardForget(id); closeSheet(); render();
+  try{await cardStore('readwrite',s=>s.delete(id));}catch(e){}
+}
+function cardImage(blob){
+  return new Promise((ok,no)=>{
+    const u=URL.createObjectURL(blob),im=new Image();
+    im.onload=()=>{URL.revokeObjectURL(u);ok(im);};
+    im.onerror=()=>{URL.revokeObjectURL(u);no(new Error('not an image'));};
+    im.src=u;
+  });
+}
+function cardCanvas(im,max){
+  const k=Math.min(1,max/Math.max(im.naturalWidth,im.naturalHeight));
+  const c=document.createElement('canvas');
+  c.width=Math.max(1,Math.round(im.naturalWidth*k));c.height=Math.max(1,Math.round(im.naturalHeight*k));
+  c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+  return c;
+}
+async function cardPhoto(file){
+  const id=cardStandId; if(!file||!liveStand(id))return;
+  let blob;
+  try{
+    const c=cardCanvas(await cardImage(file),1600);
+    blob=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.8));
+    if(!blob)throw 0;
+  }catch(e){notice('Could not open that photo','The phone would not read that file as a picture. Try taking the photo from inside the app.');return;}
+  const st=liveStand(id); if(!st)return;
+  cardForget(id); cardUrls[id]=URL.createObjectURL(blob);
+  let kept=true;
+  try{await cardStore('readwrite',s=>s.put(blob,id));}catch(e){kept=false;}
+  st.card=true;saveRound(db.live);render();
+  if(cardReadable(db.live))cardRead(id,blob);
+  else if(!kept)notice('Photo not saved','The phone is out of storage, so this photo will disappear when the app closes. Your scores are not affected.');
+}
+async function cardReread(id){
+  let b=null; try{b=await cardStore('readonly',s=>s.get(id));}catch(e){}
+  if(b)cardRead(id,b); else cardReview(id,'',true);
+}
+
+/* Greyscale, stretch the contrast, and flip chalk-on-black boards so the reader
+   always sees dark writing on a light background. */
+function cardPrep(im){
+  const c=cardCanvas(im,1600),x=c.getContext('2d'),d=x.getImageData(0,0,c.width,c.height),p=d.data;
+  const h=new Array(256).fill(0),n=p.length/4;
+  for(let i=0;i<p.length;i+=4){const g=(p[i]*.3+p[i+1]*.59+p[i+2]*.11)|0;p[i]=g;h[g]++;}
+  const at=q=>{let s=0;for(let i=0;i<256;i++){s+=h[i];if(s>=n*q)return i;}return 255;};
+  const lo=at(.01),hi=Math.max(lo+1,at(.99)),dark=at(.5)<(lo+hi)/2;
+  for(let i=0;i<p.length;i+=4){
+    let g=Math.max(0,Math.min(255,(p[i]-lo)*255/(hi-lo)));
+    if(dark)g=255-g;
+    p[i]=p[i+1]=p[i+2]=g;
+  }
+  x.putImageData(d,0,0);return c;
+}
+function ocrLoad(){
+  if(window.Tesseract)return Promise.resolve();
+  return new Promise((ok,no)=>{
+    const s=document.createElement('script');s.src='ocr/tesseract.min.js';
+    s.onload=ok;s.onerror=()=>{s.remove();no(new Error('reader unavailable'));};
+    document.head.appendChild(s);
+  });
+}
+async function ocrText(blob){
+  const c=cardPrep(await cardImage(blob));
+  await ocrLoad();
+  const base=new URL('ocr/',location.href).href;
+  let w=null,over=false;
+  const work=(async()=>{
+    w=await Tesseract.createWorker('eng',1,{workerPath:base+'worker.min.js',corePath:base,langPath:base,
+      workerBlobURL:false,errorHandler:()=>{}});
+    if(over){w.terminate();return '';}
+    // one block of text first; if that finds no stand details, hunt for scattered text
+    let best='';
+    for(const psm of ['6','11']){
+      await w.setParameters({tessedit_pageseg_mode:psm});
+      const t=(await w.recognize(c)).data.text||'';
+      if(!best)best=t;
+      if(cardFound(parseCard(t)))return t;
+    }
+    return best;
+  })();
+  let timer;
+  try{return await Promise.race([work,new Promise((_,no)=>{timer=setTimeout(()=>no(new Error('timed out')),90000);})]);}
+  finally{over=true;clearTimeout(timer);work.catch(()=>{});if(w)w.terminate();}
+}
+async function cardRead(id,blob){
+  const job=++cardJob;
+  sheet(`<h3 id="cardbusy">Reading the card…</h3>
+    <p class="muted" style="margin:8px 0 16px">This happens on your phone and usually takes a few seconds. The photo is already with the stand.</p>
+    <button class="btn ghost" onclick="cardJob++;cardReview('${id}','',true)">Fill it in by hand instead</button>`);
+  let text='',failed=false;
+  try{text=await ocrText(blob);}catch(e){failed=true;}
+  // closed, cancelled or superseded while reading - do not jump in over scoring
+  if(job!==cardJob||!document.getElementById('cardbusy')||document.getElementById('ov').classList.contains('hide'))return;
+  cardReview(id,text,false,failed);
+}
+
+/* ---------- turning card text into a stand ---------- */
+var CARD_WORDS={
+  crosser:['crosser','crossers','crossing','cross'], incomer:['incomer','incomers','incoming'],
+  outgoer:['outgoer','outgoers','outgoing'], quartering:['quartering','quarter','quartered','quarterer','quarterers'],
+  teal:['teal','teals','teai','tcal'], looper:['looper','loopers','looping','loop'],
+  rabbit:['rabbit','rabbits'], driven:['driven'], overhead:['overhead'],
+  away:['away'], towards:['towards','toward'],
+  Standard:['standard','standards','std'], Midi:['midi','midis'], Mini:['mini','minis'],
+  Battue:['battue','battues'], Flash:['flash'],
+  report:['report','reports','rep'], sim:['simultaneous','simultaneously','sim','sims','simo'],
+  following:['following','follow'], single:['single','singles'], pair:['pair','pairs','pr','prs'],
+  count:['targets','target','birds','clays'], skip:['followed','stand','station','peg','trap','bird','clay']
+};
+var CARD_PRES={crosser:'Crosser',incomer:'Incomer',outgoer:'Outgoer',quartering:'Quartering',teal:'Teal',
+  looper:'Looper',rabbit:'Rabbit',driven:'Driven',overhead:'Overhead'};
+var CARD_NUMS={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10};
+function editDistance(a,b){
+  let p=Array.from({length:b.length+1},(_,i)=>i);
+  for(let i=1;i<=a.length;i++){
+    const q=[i];
+    for(let j=1;j<=b.length;j++)q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));
+    p=q;
+  }
+  return p[b.length];
+}
+// exact first, then forgive a letter or two on longer words - OCR drops them
+function cardWord(w){
+  for(const k in CARD_WORDS)if(CARD_WORDS[k].includes(w))return k;
+  if(w.length<5)return null;
+  let best=null,bd=3;
+  for(const k in CARD_WORDS)for(const v of CARD_WORDS[k]){
+    if(v.length<5)continue;
+    const d=editDistance(w,v);
+    if(d<=(v.length>=8?2:1)&&d<bd){bd=d;best=k;}
+  }
+  return best;
+}
+/* Returns only what the card actually says:
+     {throwType, mixed, targets, birds:[{pres,clay}]}
+   null / empty means "not on the card", never "none". */
+function parseCard(text){
+  const types=new Set(); let pairs=0,singles=0,total=null; const birds=[];
+  let pending={};
+  String(text||'').toLowerCase().split(/\n+/).forEach(line=>{
+    line=line.replace(/[→⇒➔➜►»]/g,'>').replace(/[—–]/g,'-')
+      .replace(/([a-z]{2})[1|!]/g,'$1l').replace(/([a-z]{2})0/g,'$1o')     // "repor1" - a letter read as a digit
+      .replace(/\br\s*[->~\/]+\s*[i1|](?![a-z0-9])/g,'r-l').replace(/(^|[^a-z0-9])[i1|]\s*[->~\/]+\s*r\b/g,'$1l-r')
+      .replace(/\b(?:left|lt|l)(?:\s*(?:to|2|[->=~\/\\.]+)\s*|\s*)(?:right|rt|r)\b/g,' _lr_ ')
+      .replace(/\b(?:right|rt|r)(?:\s*(?:to|2|[->=~\/\\.]+)\s*|\s*)(?:left|lt|l)\b/g,' _rl_ ')
+      .replace(/\bltr\b/g,' _lr_ ').replace(/\brtl\b/g,' _rl_ ');
+    const tk=line.match(/_lr_|_rl_|\d+|[a-z]+|[).:,;&+\/]/g)||[];
+    const here=[],attrs=[]; let num=null,seg=0,last=null,prevK=null;
+    tk.forEach((t,i)=>{
+      const pk=prevK; prevK=null;
+      if(/^[,;&+\/]$/.test(t)||t==='and'||t==='then'){seg++;num=null;return;}
+      if(t==='_lr_'||t==='_rl_'){attrs.push({k:'dir',v:t==='_lr_'?'L→R':'R→L',i:i,seg:seg});prevK=pk;return;}
+      const n=/^\d+$/.test(t)?+t:CARD_NUMS[t];
+      if(n!=null){
+        if(i===0&&/^[).:]$/.test(tk[1]||''))return;                       // "1) crosser" is a label
+        const before=tk[i-1]||'';
+        if(/^(stand|station|peg|trap|target|bird|no|number)$/.test(before))return;
+        if(n<1||n>30)return;
+        if(before==='x'&&last&&last.n==null){                              // "report pair x 3"
+          last.n=n; if(last.pair)pairs+=n; if(last.single)singles+=n; return;
+        }
+        num=n;return;
+      }
+      if(t==='x'){prevK=pk;return;}
+      if(t==='going'){prevK='going';return;}
+      const k=cardWord(t);
+      if(!k){if(t==='in'&&pk==='quartering'){here[here.length-1].mod='In';}return;}
+      if(k==='away'||k==='towards'){
+        if(pk==='quartering')here[here.length-1].mod=k==='away'?'Away':'In';
+        else if(k==='away'&&pk==='going'){last={fam:'outgoer',i:i,seg:seg,n:num};here.push(last);num=null;}
+        return;
+      }
+      if(CARD_PRES[k]){
+        if(pk==='quartering'){                                             // "quartering outgoer"
+          if(k==='outgoer')here[here.length-1].mod='Away';
+          if(k==='incomer')here[here.length-1].mod='In';
+          return;
+        }
+        if(pk==='looping'||pk==='overhead')return;                         // "looping crosser" is one bird
+        last={fam:k,i:i,seg:seg,n:num};here.push(last);num=null;
+        prevK=t==='looping'?'looping':k;return;
+      }
+      if(k==='pair'){if(num)pairs+=num;last={pair:1,n:num};num=null;return;}
+      if(k==='single'){types.add('single');if(num)singles+=num;last={single:1,n:num};num=null;return;}
+      if(k==='report'||k==='sim'||k==='following'){types.add(k);return;}
+      if(k==='count'){if(num)total=num;num=null;return;}
+      if(k==='skip')return;
+      attrs.push({k:'clay',v:k,i:i,seg:seg});
+    });
+    // hang each direction / clay type on the bird it was written against
+    if(!here.length){
+      const b=birds[birds.length-1];
+      attrs.forEach(a=>{if(!b)pending[a.k]=a.v;else if(!b[a.k])b[a.k]=a.v;});
+      return;
+    }
+    const leads=attrs.length&&attrs[0].i<here[0].i;
+    attrs.forEach(a=>{
+      const mine=here.filter(b=>b.seg===a.seg);
+      const pool=mine.length?mine:here;
+      const before=pool.filter(b=>b.i<a.i).pop(), after=pool.find(b=>b.i>a.i);
+      const b=pool.length===1?pool[0]:mine.length&&leads?(after||before):(before||after);
+      if(!b[a.k])b[a.k]=a.v;
+    });
+    Object.keys(pending).forEach(k=>{if(!here[0][k])here[0][k]=pending[k];}); pending={};
+    birds.push(...here);
+  });
+
+  // "1 crosser / 2 teal / 3 rabbit" is a numbered list, not a count
+  if(birds.length>1&&birds.every((b,i)=>b.n===i+1))birds.forEach(b=>b.n=null);
+
+  const mixed=types.size>1;
+  const throwType=types.size===1?[...types][0]:null;
+  const counted=birds.length>0&&birds.every(b=>b.n);
+  let targets=pairs||singles?pairs*2+singles:total;
+  if(!targets&&counted)targets=birds.reduce((a,b)=>a+b.n,0);
+  if(targets>LETTER.length)targets=null;           // no stand is that long - a misread number
+
+  const name=b=>{
+    let p=CARD_PRES[b.fam]; if(b.mod)p+=' '+b.mod;
+    return b.dir&&PRESENTATIONS.includes(p+' '+b.dir)?p+' '+b.dir:p;
+  };
+  let out=birds.map(b=>({pres:name(b),clay:b.clay||null}));
+  /* "2 crossers, 2 teal" as singles means A A B B. As pairs it means a crosser
+     and a teal, twice - which is just A B repeating. */
+  const paired=throwType&&throwType!=='single';
+  if(counted&&birds.length>1&&!(paired&&birds.every(b=>b.n===birds[0].n))){
+    out=[];birds.forEach(b=>{for(let i=0;i<b.n;i++)out.push({pres:name(b),clay:b.clay||null});});
+  }
+  out=out.slice(0,LETTER.length);
+  return {throwType:throwType,mixed:mixed,targets:targets||null,birds:out};
+}
+function cardFound(p){return !!(p.throwType||p.mixed||p.targets||p.birds.length);}
+
+/* ---------- check, then save ---------- */
+function cardReview(id,text,byHand,failed){
+  const st=liveStand(id); if(!st){closeSheet();return;}
+  const p=parseCard(text);
+  const old=Array.from({length:standCycle(st)},(_,i)=>{const b=(st.birds||[])[i]||{};return{pres:b.pres||null,clay:b.clay||null,dist:b.dist||null};});
+  const missing=[];
+  if(!p.throwType)missing.push('how they are thrown');
+  if(!p.targets)missing.push('the number of targets');
+  if(!p.birds.length)missing.push('the birds');
+  cardDraft={id:id,text:text,throwType:p.throwType||(p.mixed?null:st.throwType||null),
+    targets:Math.max(p.targets||st.slots.length,p.birds.length),
+    birds:p.birds.length?p.birds.map(b=>({pres:b.pres,clay:b.clay,dist:null})):old,
+    msg:byHand?'':failed?'The card reader could not load. It needs signal the first time it is used. The photo is saved with the stand, so you can tap Read card later or fill this in now.'
+      :!cardFound(p)?'Nothing on the card could be made out. Handwriting, glare and angled photos are hardest. Fill it in here or retake the photo closer and straight on.'
+      :[missing.length?'Not found on the card: '+missing.join(', ')+'. Left as the stand already had it.':'',
+        p.mixed?'The card mentions more than one kind of throw. A stand holds one, so pick the one that fits best.':'',
+        p.birds.some(b=>PRESENTATIONS.includes(b.pres+' L→R'))?'No direction was read for at least one bird. Add it if you know it.':''].filter(Boolean).join(' ')};
+  cardSheet();
+}
+function cardSheet(){
+  const d=cardDraft,u=cardUrls[d.id],st=liveStand(d.id);
+  const lost=cardLost(d.targets);
+  const top=document.getElementById('sheet').scrollTop;
+  sheet(`<h3>Stand ${db.live.stands.indexOf(st)+1} from the card</h3>
+    ${u?`<img src="${u}" alt="Menu card" style="width:100%;max-height:150px;object-fit:contain;border-radius:10px;background:var(--paper-2);margin-bottom:8px">`:''}
+    ${d.msg?`<p class="muted" style="margin-bottom:10px;color:var(--clay)">${esc(d.msg)}</p>`:''}
+    <label class="lbl">How are they thrown?</label>
+    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px">
+      ${THROWS.map(t=>`<button class="chip ${d.throwType===t.k?'clay':''}" style="padding:11px 12px" onclick="cardDraft.throwType=cardDraft.throwType==='${t.k}'?null:'${t.k}';cardSheet()">${esc(t.label)}</button>`).join('')}
+    </div>
+    <label class="lbl">Targets each</label>
+    <div class="row" style="align-items:center;margin-bottom:6px">
+      <button class="btn ghost sm" style="flex:1" aria-label="One fewer target" onclick="cardCount(-1)">−</button>
+      <div class="mono" style="flex:1;text-align:center;font-size:20px;font-weight:900">${d.targets}</div>
+      <button class="btn ghost sm" style="flex:1" aria-label="One more target" onclick="cardCount(1)">+</button>
+    </div>
+    ${lost?`<p class="muted" style="color:var(--miss)">${lost} score${lost===1?'':'s'} already on this stand will be deleted, because the stand gets shorter.</p>`:''}
+    <label class="lbl" style="margin-top:10px">Birds</label>
+    ${d.birds.map((b,i)=>`<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">
+      <b style="flex:0 0 14px">${LETTER[i]}</b>
+      <select class="field" style="flex:2;min-width:0;padding:10px 6px" aria-label="Bird ${LETTER[i]} presentation" onchange="cardDraft.birds[${i}].pres=this.value||null">
+        <option value="">Not recorded</option>${PRESENTATIONS.map(p=>`<option ${b.pres===p?'selected':''}>${esc(p)}</option>`).join('')}</select>
+      <select class="field" style="flex:1;min-width:0;padding:10px 6px" aria-label="Bird ${LETTER[i]} clay" onchange="cardDraft.birds[${i}].clay=this.value||null">
+        <option value="">Clay</option>${CLAY_TYPES.map(c=>`<option ${b.clay===c?'selected':''}>${c}</option>`).join('')}</select>
+      ${d.birds.length>1?`<button style="flex:0 0 26px;font-size:18px;color:var(--miss)" aria-label="Remove bird ${LETTER[i]}" onclick="cardDraft.birds.splice(${i},1);cardSheet()">×</button>`:''}
+    </div>`).join('')}
+    ${d.birds.length<d.targets?`<button class="btn ghost sm" style="width:100%" onclick="cardDraft.birds.push({pres:null,clay:null,dist:null});cardSheet()">Add a bird</button>`:''}
+    <div class="tiny" style="margin:8px 0 12px">Targets run ${Array.from({length:d.targets},(_,i)=>LETTER[i%d.birds.length]).join(' ')}</div>
+    ${d.text.trim()?`<details style="margin-bottom:12px"><summary class="tiny">What the app read</summary><div class="tiny" style="white-space:pre-wrap;margin-top:6px">${esc(d.text.trim())}</div></details>`:''}
+    <div class="row"><button class="btn ghost" onclick="closeSheet()">Cancel</button>
+      <button class="btn clay" onclick="cardApply()">Save to stand</button></div>`);
+  document.getElementById('sheet').scrollTop=top;
+}
+function cardCount(n){
+  const d=cardDraft;
+  d.targets=Math.max(d.birds.length,1,Math.min(LETTER.length,d.targets+n));
+  cardSheet();
+}
+// scores that would go if the stand were cut to n targets
+function cardLost(n){
+  const r=db.live,st=liveStand(cardDraft.id);
+  return st.slots.slice(n).reduce((a,sl)=>a+r.shooterIds.filter(id=>{const c=r.scores[id]&&r.scores[id][sl.id];return c&&c.r;}).length,0);
+}
+function cardApply(){
+  const r=db.live,d=cardDraft,st=liveStand(d.id); if(!st){closeSheet();return;}
+  const total=()=>r.stands.reduce((a,s)=>a+s.slots.length,0);
+  const was=total();
+  while(st.slots.length<d.targets)st.slots.push({id:newId(),pres:null,dist:null});
+  st.slots.splice(d.targets).forEach(sl=>r.shooterIds.forEach(id=>{if(r.scores[id])delete r.scores[id][sl.id];}));
+  /* The round length was set from the stand sizes at the start. Without this a
+     longer stand would end the round before the last stand was shot. Anyone
+     deliberately shooting fewer targets than the course keeps their own figure. */
+  const now=total();
+  r.shooterIds.forEach(id=>{if(r.limits&&r.limits[id]===was)r.limits[id]=now;});
+  st.throwType=d.throwType;
+  st.cycle=d.birds.length;
+  st.birds=d.birds.map(b=>({pres:b.pres,dist:b.dist||null,clay:b.clay}));
+  st.editBird=null;
+  // if the shooter up has now finished this stand, bring the next one in
+  if(db.live.stands[r.activeStand]===st&&!nextSlotOnStand(r,r.activeShooter,st))advance(r);
+  // confirmed, so the photo has done its job
+  delete st.card; st.cardRead=true; cardForget(st.id);
+  cardStore('readwrite',s=>s.delete(st.id)).catch(()=>{});
+  cardDraft=null;saveRound(r);closeSheet();render();
+}
+
+/* ---------- grounds ----------
+   Stats group by the ground name stored on each round, so a rename has to follow
+   through to rounds, goals and the saved location or the history splits in two. */
+function renameGround(i,v){
+  const old=db.grounds[i],name=(v||'').trim();
+  if(!old||!name||name===old){render();return;}
+  const clash=db.grounds.findIndex((g,j)=>j!==i&&gkey(g)===gkey(name));
+  if(clash<0){applyGroundName(i,name);return;}
+  render();                      // put the old name back unless the merge is confirmed
+  confirmSheet('Merge two grounds?','"'+db.grounds[clash]+'" is already in your list. Rounds shot at "'+old+'" will be moved to it. This cannot be undone.',
+    'Merge',()=>applyGroundName(i,db.grounds[clash],true));
+}
+function applyGroundName(i,name,merge){
+  const old=db.grounds[i],k=gkey(old),nk=gkey(name);
+  db.rounds.concat(db.live||[]).forEach(r=>{if(gkey(r.ground)===k)r.ground=name;});
+  if(draft&&gkey(draft.ground)===k)draft.ground=name;
+  (db.goals||[]).forEach(g=>{if(g.metric==='ground'&&gkey(g.value)===k)g.value=name;});
+  if(nk!==k&&db.groundLocations[k]){
+    if(!db.groundLocations[nk])db.groundLocations[nk]=db.groundLocations[k];
+    delete db.groundLocations[k];
+  }
+  if(merge)db.grounds.splice(i,1); else db.grounds[i]=name;
+  save();render();
+}
+function addGround(){
+  const n=(document.getElementById('groundname').value||'').trim(); if(!n)return;
+  if(db.grounds.some(g=>gkey(g)===gkey(n))){notice('Already there','"'+n+'" is already in your list.');return;}
+  db.grounds.push(n);save();render();
+}
+
+/* =============================================================================
    INIT
 ============================================================================= */
 function boot(){
@@ -4343,6 +4802,8 @@ function boot(){
   render();
   if(db.view==='settings')storageInfo();
   if('serviceWorker' in navigator){navigator.serviceWorker.register("sw.js").catch(()=>{});}
+  cardSweep();
+  setTimeout(ocrWarm,4000);     // after the app is up, so it never slows opening
 }
 if(typeof window!=='undefined'){window.onload=boot;}
 </script>
