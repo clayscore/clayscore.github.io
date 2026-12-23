@@ -298,6 +298,28 @@ function pairPos(st,i){
   if(!t||t.targets!==2)return null;
   return i%2;
 }
+/* FIRST OR SECOND SHOT.
+
+   In a pair you fire one cartridge at each clay, so the clay's place in the pair
+   IS the shot: no tagging needed, in any discipline. 0 first, 1 second, null when
+   the target is not part of a pair (including the odd one left over on a stand
+   whose count does not divide into pairs). */
+function shotPos(r,st,sl,i){
+  const d=(r&&r.discipline)||'sporting';
+  if(d==='sporting'){const p=pairPos(st,i);return p===0&&i===st.slots.length-1?null:p;}
+  if(d==='abt')return null;
+  if(d==='skeet')return sl.element==='double'?sl.pos:null;
+  if(d==='sportrap'||d==='compak')return sl.element==='d1'||sl.element==='d2'?sl.pos:null;
+  return sl.element&&sl.element!=='single'?sl.pos:null;     // Super Sporting
+}
+/* A single where the gun may fire twice. Which shot broke it is only known if the
+   shooter says so. Skeet singles are one cartridge, so are not asked about. */
+function twoShotSingle(r,st,sl){
+  const d=(r&&r.discipline)||'sporting';
+  if(d==='sporting')return st.throwType==='single';
+  if(d==='abt')return true;
+  return d!=='skeet'&&sl.element==='single';
+}
 function throwLabel(st,i){
   const t=standThrow(st);
   if(!t)return null;
@@ -949,7 +971,9 @@ function allShots(sh){
         :isSuperSporting(r)?(st.index+1)
         :isMenuFormat(r)?((st.index%cageCount(r))+1):null,
       pres:presFor(st,i),dist:distFor(st,i),clay:clayFor(st,i),
-      pairPos:pairPos(st,i),
+      pairPos:shotPos(r,st,sl,i),
+      pairKey:shotPos(r,st,sl,i)==null?null:st.id+':'+(i-shotPos(r,st,sl,i)),
+      barrel:c.r==='h'&&twoShotSingle(r,st,sl)?(c.barrel||null):null,
       wind:roundBand(r,'windBand'),light:roundBand(r,'lightBand'),
       choke:st.choke||null,
       gun:r.gunId?gunLabel(gunById(r.gunId)):null,
@@ -1214,6 +1238,8 @@ function roundSheet(id){
   sheet(`<h3>${esc(r.ground||'Round')}</h3>
     <p class="muted" style="margin:6px 0 12px">${esc(r.date)}${(()=>{const c=conditionsText(r);return c?' · '+esc(c):''})()}</p>
 
+    ${(()=>{const o=s?breakdown(allShots(s.id).filter(x=>x.round===r.id),()=>'all')[0]:null;const t=o?splitText(o):'';
+      return t?`<p style="font-size:12px;font-weight:700;margin-bottom:12px">In pairs: ${t}</p>`:''})()}
     <div class="lbl">Stands</div>
     <div style="margin-bottom:14px">
     ${r.stands.map((st,i)=>{
@@ -1738,6 +1764,7 @@ function vCapture(){
       <button class="hm miss" onclick="mark('m')">Miss<small>${esc(tgtLabel)}</small></button>
     </div>
     ${missReasonRow(r)}
+    ${shotRow(r)}
 
     <div class="row" style="margin-top:12px">
       <button class="btn ghost" style="flex:1;padding:16px 8px" onclick="undo()">Undo</button>
@@ -2070,6 +2097,23 @@ function setCycle(n){
   st.editBird=null;
   saveRound(r);cycleSheet();render();   // keep the sheet open so the pattern can be seen
 }
+/* After a hit on a single: which shot broke it? One optional tap that never
+   holds up the next target. Left alone it stays unknown, not "first". */
+function shotRow(r){
+  const la=r.lastAction; if(db.mode!=='pro'||!la)return '';
+  const c=(r.scores[la.sh]||{})[la.slot]; if(!c||c.r!=='h')return '';
+  const st=r.stands.find(s=>s.slots.some(x=>x.id===la.slot)); if(!st)return '';
+  if(!twoShotSingle(r,st,st.slots.find(x=>x.id===la.slot)))return '';
+  return `<div style="display:flex;align-items:center;gap:6px;margin-top:11px">
+    <span class="tiny" style="flex:1;text-align:left">${esc(shooter(la.sh).name)}'s last hit, broken with:</span>
+    ${[1,2].map(k=>`<button class="chip ${c.barrel===k?'clay':''}" style="padding:11px 13px" onclick="setBarrel(${k})">${k===1?'1st':'2nd'} shot</button>`).join('')}</div>`;
+}
+function setBarrel(k){
+  const r=db.live,la=r&&r.lastAction; if(!la)return;
+  const c=(r.scores[la.sh]||{})[la.slot]; if(!c||c.r!=='h')return;
+  if(c.barrel===k)delete c.barrel; else c.barrel=k;
+  saveRound(r);render();
+}
 /* Never blocks. Either an open reason picker for a miss you chose to revisit, or
    a single quiet line offering to put a reason on the one you just dropped. */
 function missReasonRow(r){
@@ -2315,6 +2359,7 @@ function vRoundDone(){
     ${r.shooterIds.map(id=>{const s=roundStats(r,id);
       return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--rule)">
         <b style="font-size:14px">${esc(shooter(id).name)}</b><span class="mono" style="font-weight:900">${s.hit}/${s.shot} · ${s.pct}%</span></div>`}).join('')}
+    ${shotRow(r)}
     <button class="btn clay" style="margin-top:16px" onclick="finishRound()">Save round</button>
   </div>
   ${renderScoreboard(r,{title:'Final standings',final:true})}`;
@@ -2539,8 +2584,57 @@ function wilson(hit,n,z=1.96){
 }
 function breakdown(shots,keyFn){
   const g={};
-  shots.forEach(s=>{const k=keyFn(s);if(!k)return;(g[k]=g[k]||{n:0,h:0}).n++;if(s.res==='h')g[k].h++;});
+  shots.forEach(s=>{const k=keyFn(s);if(!k)return;
+    const o=g[k]=g[k]||{n:0,h:0,s1:{n:0,h:0},s2:{n:0,h:0}},hit=s.res==='h'?1:0;
+    o.n++;o.h+=hit;
+    const t=s.pairPos===0?o.s1:s.pairPos===1?o.s2:null; if(t){t.n++;t.h+=hit;}});
   return Object.entries(g).map(([k,v])=>({k,...v,...wilson(v.h,v.n)})).sort((a,b)=>a.p-b.p);
+}
+function splitText(o){
+  if(!o.s1||!o.s1.n||!o.s2.n)return '';
+  const f=x=>Math.round(x.h/x.n*100)+'% ('+x.h+'/'+x.n+')';
+  return '1st shot '+f(o.s1)+' · 2nd shot '+f(o.s2);
+}
+/* Where pairs are won and lost. Compared pair by pair, not as two loose
+   percentages: only pairs where exactly one clay was hit say anything about
+   which shot is weaker, and the gap is only called real when there are enough
+   of those to rule out luck (McNemar, 95%). */
+function shotStats(shots){
+  const pos=[0,1].map(k=>{const a=shots.filter(x=>x.pairPos===k),h=a.filter(x=>x.res==='h').length;return Object.assign({n:a.length,h:h},wilson(h,a.length));});
+  const by={};
+  shots.forEach(x=>{if(x.pairKey)(by[x.pairKey]=by[x.pairKey]||[])[x.pairPos]=x.res;});
+  const o={both:0,first:0,second:0,none:0,pairs:0};
+  Object.values(by).forEach(p=>{if(!p[0]||!p[1])return;o.pairs++;
+    o[p[0]==='h'?(p[1]==='h'?'both':'first'):(p[1]==='h'?'second':'none')]++;});
+  const split=o.first+o.second;
+  const firm=split>=10&&Math.abs(o.first-o.second)>1.96*Math.sqrt(split);
+  const why=[0,1].map(k=>{const c={};let n=0;
+    shots.forEach(x=>{if(x.pairPos===k&&x.res==='m'&&x.why&&x.why!=='Unsure'){c[x.why]=(c[x.why]||0)+1;n++;}});
+    const t=Object.entries(c).sort((a,b)=>b[1]-a[1])[0];return n>=MIN_N&&t?{why:t[0],n:t[1],of:n}:null;});
+  const singles=[1,2].map(k=>shots.filter(x=>x.barrel===k).length);
+  return Object.assign(o,{pos:pos,firm:firm,weaker:o.first===o.second?null:o.first>o.second?1:0,why:why,singles:singles});
+}
+function shotVerdict(s){
+  if(s.pairs<MIN_N)return 'Only '+s.pairs+' complete pair'+(s.pairs===1?'':'s')+' so far, which is too few to compare the shots.';
+  if(s.weaker===null)return 'You lose the first and second shot equally often.';
+  const n=s.weaker?'second':'first',a=s.weaker?s.first:s.second,b=s.weaker?s.second:s.first;
+  return s.firm?'Your '+n+' shot is the weaker one. It was the only miss in '+a+' pairs, against '+b+' the other way round.'
+    :'You have dropped the '+n+' shot slightly more often ('+a+' pairs against '+b+'), but that could still be chance.';
+}
+function shotCard(shots,base){
+  const s=shotStats(shots),sg=s.singles[0]+s.singles[1];
+  if(!s.pos[0].n&&!s.pos[1].n&&!sg)return '';
+  const box=(n,l)=>`<div class="stat"><b class="mono">${n}</b><span>${l}</span></div>`;
+  return `<div class="card"><h2 class="stencil">First or second shot</h2>
+    ${s.pos[0].n||s.pos[1].n?`
+    ${s.pos[0].n?barRow('First shot of a pair',s.pos[0],base):''}${s.pos[1].n?barRow('Second shot of a pair',s.pos[1],base):''}
+    ${s.pairs?`<div class="muted" style="margin-bottom:10px">${esc(shotVerdict(s))}</div>
+    <div class="grid2" style="margin-bottom:8px">${box(s.both,'Both hit')}${box(s.none,'Both missed')}${box(s.first,'Only 1st hit')}${box(s.second,'Only 2nd hit')}</div>`:''}
+    ${s.why.map((w,k)=>w?`<div class="tiny" style="margin-top:4px">${k?'Second':'First'}-shot misses are most often <b>${esc(w.why)}</b> (${w.n} of ${w.of} with a reason).</div>`:'').join('')}`:''}
+    ${sg?`${s.pos[0].n?'<div class="divider"></div>':''}<div class="lbl" style="margin-bottom:6px">Singles you broke</div>
+      <div class="grid2">${box(s.singles[0],'With 1st shot')}${box(s.singles[1],'With 2nd shot')}</div>
+      <div class="tiny" style="margin-top:6px">From the ${sg} hit${sg===1?'':'s'} where you recorded which shot it was.</div>`:''}
+  </div>`;
 }
 function pctCol(p){return p>=.75?'var(--hit)':p>=.55?'var(--clay)':'var(--miss)';}
 function barRow(label,o,base){
@@ -2555,6 +2649,7 @@ function barRow(label,o,base){
       ${solid?`<span style="position:absolute;top:-2px;bottom:-2px;left:${o.lo*100}%;width:${Math.max(1,(o.hi-o.lo)*100)}%;border-left:2px solid rgba(0,0,0,.35);border-right:2px solid rgba(0,0,0,.35)"></span>`:''}
       ${base!=null?`<span style="position:absolute;top:-3px;bottom:-3px;left:${base*100}%;width:2px;background:var(--ink)"></span>`:''}
     </div>
+    ${splitText(o)?`<div class="tiny" style="margin-top:3px">In pairs: ${splitText(o)}</div>`:''}
     ${solid?'':`<div class="tiny" style="margin-top:2px">Only ${o.n} shot${o.n>1?'s':''} — not enough to draw a conclusion yet.</div>`}
   </div>`;
 }
@@ -2677,13 +2772,15 @@ var GOAL_METRICS=[
   {k:'presentation',label:'A presentation',pick:'pres'},
   {k:'distance',label:'A distance band',pick:'dist'},
   {k:'clay',label:'A clay type',pick:'clay'},
-  {k:'ground',label:'A ground',pick:'ground'}
+  {k:'ground',label:'A ground',pick:'ground'},
+  {k:'shot',label:'1st or 2nd shot',pick:'shot'}
 ];
 function goalOptions(sh,kind){
   const shots=allShots(sh);
   if(kind==='pres')return [...new Set(shots.map(x=>x.pres).filter(Boolean))];
   if(kind==='dist')return BANDS;
   if(kind==='clay')return CLAY_TYPES;
+  if(kind==='shot')return ['First shot of a pair','Second shot of a pair'];
   if(kind==='ground')return [...new Set(shots.map(x=>x.ground).filter(g=>g&&g!=='—'))];
   return [];
 }
@@ -2694,6 +2791,7 @@ function goalProgress(sh,g){
     if(g.metric==='distance')return x.dist===g.value;
     if(g.metric==='clay')return x.clay===g.value;
     if(g.metric==='ground')return x.ground===g.value;
+    if(g.metric==='shot')return x.pairPos===(g.value==='First shot of a pair'?0:g.value==='Second shot of a pair'?1:-1);
     return false;
   });
   const n=shots.length;
@@ -2850,7 +2948,8 @@ function renderForm(hist,career){
 function lossLeaders(shots,career){
   const dims=[['Presentation',x=>x.pres],['Distance',x=>x.dist],
     ['Ground',x=>x.ground==='—'?null:x.ground],['Wind',x=>x.wind],['Light',x=>x.light],
-    ['Trap',x=>x.standTrap||(x.trap?'Trap '+x.trap:null)],['Target type',x=>x.element]];
+    ['Trap',x=>x.standTrap||(x.trap?'Trap '+x.trap:null)],['Target type',x=>x.element],
+    ['Shot',x=>x.pairPos===0?'First shot of a pair':x.pairPos===1?'Second shot of a pair':null]];
   const out=[];
   dims.forEach(([label,fn])=>{
     breakdown(shots,fn).forEach(g=>{
@@ -3028,6 +3127,7 @@ function vAnalysis(){
     const hm=renderHeatmap(shots,car/100);
     if(hm)out+=`<div class="card"><h2 class="stencil">Target × distance</h2>${hm}</div>`;
   }
+  out+=shotCard(shots,car/100);
   const ft=renderFatigue(shots,car/100);
   if(ft)out+=`<div class="card"><h2 class="stencil">Through the round</h2>${ft}</div>`;
 
@@ -3099,15 +3199,9 @@ function vAnalysis(){
     if(byPres.length)out+=`<div class="card"><h2 class="stencil">By presentation</h2>
       ${byPres.map(p=>barRow(p.k,p,car/100)).join('')}</div>`;
 
-    /* First bird versus second of a pair is one of the more useful splits in
-       Sporting, and impossible to see without the throw type. */
     const byThrow=breakdown(shots,x=>x.element);
     if(byThrow.length)out+=`<div class="card"><h2 class="stencil">By target type</h2>
       ${byThrow.map(t=>barRow(t.k,t,car/100)).join('')}
-      ${(()=>{const bp=breakdown(shots.filter(x=>x.pairPos!==null&&x.pairPos!==undefined),
-          x=>x.pairPos===0?'First bird of the pair':'Second bird of the pair');
-        return bp.length===2?`<div class="lbl" style="margin:12px 0 6px">Within a pair</div>${bp.map(t=>barRow(t.k,t,car/100)).join('')}
-          <div class="tiny">A gap here usually means time and rhythm rather than the target itself.</div>`:''})()}
     </div>`;
 
     const byClay=breakdown(shots,x=>x.clay);
@@ -3206,6 +3300,8 @@ function practicePlan(shots,base){
   const out=[];
   const byPres=breakdown(shots,x=>x.pres).filter(p=>p.n>=MIN_N&&p.hi<base);
   byPres.slice(0,3).forEach(p=>out.push({t:p.k,d:`${Math.round(p.p*100)}% against your ${Math.round(base*100)}% average, over ${p.n} targets. Statistically below your standard, not just a bad day.`}));
+  const ss=shotStats(shots);
+  if(ss.firm)out.push({t:(ss.weaker?'Second':'First')+' shot of a pair',d:shotVerdict(ss)});
   breakdown(shots,x=>x.dist).filter(d=>d.n>=MIN_N*2&&d.hi<base).slice(0,1).forEach(d=>
     out.push({t:d.k+' targets',d:`${Math.round(d.p*100)}% on birds ${BAND_HINT[d.k]}, over ${d.n} targets — below your average even allowing for the sample size.`}));
   const tagged=shots.filter(x=>x.res==='m'&&x.why&&x.why!=='Unsure');
@@ -4004,10 +4100,10 @@ function buildReport(){
   const rounds=db.rounds.filter(r=>roundStats(r,s.id).shot>0)
     .sort((a,b)=>b.createdAt-a.createdAt);
   const sec=(title,rows,note)=>!rows.length?'':`<h2>${esc(title)}</h2>
-    <table><thead><tr><th>Group</th><th class="n">Hit</th><th class="n">Shot</th><th class="n">%</th><th class="n">Plausible range</th></tr></thead>
+    <table><thead><tr><th>Group</th><th class="n">Hit</th><th class="n">Shot</th><th class="n">%</th><th class="n">Plausible range</th><th class="n">1st shot</th><th class="n">2nd shot</th></tr></thead>
     <tbody>${rows.map(r=>`<tr class="${r.n<MIN_N?'weak':''}"><td>${esc(r.k)}</td><td class="n">${r.h}</td><td class="n">${r.n}</td>
       <td class="n">${Math.round(r.p*100)}%</td>
-      <td class="n">${r.n<MIN_N?'too few to say':Math.round(r.lo*100)+'–'+Math.round(r.hi*100)+'%'}</td></tr>`).join('')}</tbody></table>
+      <td class="n">${r.n<MIN_N?'too few to say':Math.round(r.lo*100)+'–'+Math.round(r.hi*100)+'%'}</td>${[r.s1,r.s2].map(x=>`<td class="n">${x&&x.n?Math.round(x.h/x.n*100)+'% ('+x.h+'/'+x.n+')':'—'}</td>`).join('')}</tr>`).join('')}</tbody></table>
     ${note?`<p class="note">${note}</p>`:''}`;
 
   const misses=shots.filter(x=>x.res==='m');
@@ -4054,6 +4150,10 @@ function buildReport(){
   return `<tr><td>${esc(r.date)}</td><td>${esc(r.ground||'—')}</td><td class="n">${t.hit}/${t.shot}</td>
   <td class="n">${t.pct}%</td><td>${esc(conditionsText(r)||'—')}</td><td>${esc(g?g.name:'—')}</td></tr>`}).join('')}</tbody></table>
 
+${(()=>{const t=shotStats(shots);if(!t.pairs)return '';return `<h2>First or second shot</h2>
+<table><thead><tr><th>In pairs</th><th class="n">Hit</th><th class="n">Shot</th><th class="n">%</th></tr></thead><tbody>
+${t.pos.map((p,k)=>`<tr><td>${k?'Second':'First'} shot</td><td class="n">${p.h}</td><td class="n">${p.n}</td><td class="n">${Math.round(p.p*100)}%</td></tr>`).join('')}</tbody></table>
+<p>${esc(shotVerdict(t))}</p><p class="note">Of ${t.pairs} complete pairs: ${t.both} both hit, ${t.first} only the first, ${t.second} only the second, ${t.none} both missed. The 1st and 2nd shot columns in the tables below cover pairs only.</p>`})()}
 ${sec('By ground',breakdown(shots,x=>x.ground==='—'?null:x.ground))}
 ${sec('By presentation',breakdown(shots,x=>x.pres))}
 ${sec('By distance',breakdown(shots,x=>x.dist).sort((a,b)=>BANDS.indexOf(a.k)-BANDS.indexOf(b.k)),
