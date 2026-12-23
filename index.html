@@ -196,6 +196,8 @@ nav svg{width:19px;height:19px}
      buys nothing - the file is validated when it is read. -->
 <input type="file" id="importer" style="display:none" onchange="importBackup(this.files[0])">
 <input type="file" id="cardcam" accept="image/*" capture="environment" style="display:none" onchange="cardPhoto(this.files[0])">
+<input type="file" id="compcam" accept="image/*" capture="environment" style="display:none" onchange="compPhoto(this.files[0])">
+<input type="file" id="compfile" accept="image/*" style="display:none" onchange="compPhoto(this.files[0])">
 <input type="file" id="cardfile" accept="image/*" style="display:none" onchange="cardPhoto(this.files[0])">
 
 <script>
@@ -228,6 +230,7 @@ function blank(){return{
   shooters:[],              // {id,name,me}
   grounds:[],               // remembered ground names
   rounds:[],                // finished rounds
+  comps:[],                 // competition scores, see COMPETITIONS
   live:null,                // round in progress
   view:'home',
   seenTrophies:[],
@@ -249,6 +252,7 @@ function load(){
   try{const r=localStorage.getItem(KEY); if(r) db=Object.assign(blank(),JSON.parse(r));}catch(e){}
   if(!Array.isArray(db.shooters))db.shooters=[];
   if(!Array.isArray(db.rounds))db.rounds=[];
+  if(!Array.isArray(db.comps))db.comps=[];
 }
 function saveRound(r){ r.updatedAt=Date.now(); save(); }
 
@@ -1078,6 +1082,7 @@ var esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','
 var js=s=>String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;').replace(/\n/g,' ');
 
 const ICONS={
+  crown:'<path d="M3 18h18M4 15L3 6l5 4 4-6 4 6 5-4-1 9z"/>',
   home:'<path d="M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   play:'<polygon points="6 3 20 12 6 21 6 3"/>',
   chart:'<path d="M3 3v18h18M8 17V9M13 17V5M18 17v-6"/>',
@@ -1099,10 +1104,10 @@ function render(){
   const m=document.getElementById('main');
   keepScrolls();          // the scoreboard is the one thing that scrolls sideways
   const v={home:vHome,setup:vSetup,capture:vCapture,enrich:vEnrich,analysis:vAnalysis,
-    settings:vSettings,check:vCheck}[db.view]||vHome;
+    settings:vSettings,check:vCheck,comps:vComps}[db.view]||vHome;
   m.innerHTML=v()+buildTag();
   const nav=document.getElementById('nav');
-  const items=[['home','Home','home'],['setup','Shoot','play'],['analysis','Stats','chart'],['settings','Setup','cog']];
+  const items=[['home','Home','home'],['setup','Shoot','play'],['analysis','Stats','chart'],['comps','Comps','crown'],['settings','Setup','cog']];
   nav.innerHTML=items.map(([k,l,i])=>{
     const on=db.view===k||(k==='setup'&&db.view==='capture');
     return `<button class="${on?'on':''}" onclick="go('${k}')">${svgi(i)}<span>${l}</span></button>`;
@@ -4815,6 +4820,7 @@ function applyGroundName(i,name,merge){
   const old=db.grounds[i],k=gkey(old),nk=gkey(name);
   db.rounds.concat(db.live||[]).forEach(r=>{if(gkey(r.ground)===k)r.ground=name;});
   if(draft&&gkey(draft.ground)===k)draft.ground=name;
+  db.comps.forEach(c=>{if(gkey(c.ground)===k)c.ground=name;});
   (db.goals||[]).forEach(g=>{if(g.metric==='ground'&&gkey(g.value)===k)g.value=name;});
   if(nk!==k&&db.groundLocations[k]){
     if(!db.groundLocations[nk])db.groundLocations[nk]=db.groundLocations[k];
@@ -4827,6 +4833,291 @@ function addGround(){
   const n=(document.getElementById('groundname').value||'').trim(); if(!n)return;
   if(db.grounds.some(g=>gkey(g)===gkey(n))){notice('Already there','"'+n+'" is already in your list.');return;}
   db.grounds.push(n);save();render();
+}
+
+/* =============================================================================
+   COMPETITIONS - scores off official score cards, kept apart from rounds.
+
+   A scanned card says hit or lost and nothing about why, so these never feed the
+   coaching stats: they have their own section and their own averages.
+
+   Reading a card is shape recognition, not text recognition. You frame the score
+   boxes, the photo is squared up, the box lines are found, and each box is empty,
+   a ring (lost) or any other mark (hit). The photo is never stored, and the
+   result is always shown for checking - it is a pencil mark on a wet card.
+============================================================================= */
+var comp=null;     // draft in progress: {step,meta,img,pts,rect,rows,cols,swap,cells,doubt}
+function compBlank(){
+  const s=me();
+  return{step:'check',id:null,event:'',ground:'',date:new Date().toISOString().slice(0,10),
+    discipline:db.lastDiscipline||'sporting',shooterId:s?s.id:null,cardTotal:'',cells:null,hit:'',shot:''};
+}
+function compCount(cells){
+  let hit=0,shot=0;(cells||[]).forEach(r=>r.forEach(c=>{if(c){shot++;if(c==='h')hit++;}}));
+  return{hit:hit,shot:shot};
+}
+function compPick(src){const el=document.getElementById(src==='camera'?'compcam':'compfile');el.value='';el.click();}
+async function compPhoto(file){
+  if(!file)return;
+  let c; try{c=cardCanvas(await cardImage(file),2000);}
+  catch(e){notice('Could not open that photo','The phone would not read that file as a picture.');return;}
+  const keep=comp||compBlank();
+  comp=Object.assign(keep,{step:'frame',img:c,url:c.toDataURL('image/jpeg',.8),swap:false,cells:null,
+    pts:[[.08,.12],[.92,.12],[.92,.88],[.08,.88]]});
+  db.view='comps';render();window.scrollTo(0,0);
+}
+
+/* ---------- squaring up ---------- */
+// projective map taking the unit square onto four corners (TL,TR,BR,BL)
+function quadMap(q){
+  const [[x0,y0],[x1,y1],[x2,y2],[x3,y3]]=q;
+  const dx1=x1-x2,dx2=x3-x2,dx3=x0-x1+x2-x3,dy1=y1-y2,dy2=y3-y2,dy3=y0-y1+y2-y3;
+  const den=dx1*dy2-dx2*dy1, g=(dx3*dy2-dx2*dy3)/den, h=(dx1*dy3-dx3*dy1)/den;
+  const a=x1-x0+g*x1,b=x3-x0+h*x3,d=y1-y0+g*y1,e=y3-y0+h*y3;
+  return(u,v)=>{const w=g*u+h*v+1;return[(a*u+b*v+x0)/w,(d*u+e*v+y0)/w];};
+}
+// greyscale, squared-up copy of the framed area
+function compRectify(c,pts){
+  const q=pts.map(p=>[p[0]*c.width,p[1]*c.height]);
+  const len=(a,b)=>Math.hypot(q[a][0]-q[b][0],q[a][1]-q[b][1]);
+  const w=(len(0,1)+len(3,2))/2,h=(len(0,3)+len(1,2))/2,k=1100/Math.max(w,h);
+  const W=Math.max(40,Math.round(w*k)),H=Math.max(40,Math.round(h*k)),map=quadMap(q);
+  const s=c.getContext('2d').getImageData(0,0,c.width,c.height).data,g=new Float32Array(W*H);
+  const at=(x,y)=>{const i=(y*c.width+x)*4;return s[i]*.3+s[i+1]*.59+s[i+2]*.11;};
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    let [sx,sy]=map((x+.5)/W,(y+.5)/H);
+    sx=Math.max(0,Math.min(c.width-1.01,sx));sy=Math.max(0,Math.min(c.height-1.01,sy));
+    const xi=sx|0,yi=sy|0,fx=sx-xi,fy=sy-yi;
+    g[y*W+x]=(at(xi,yi)*(1-fx)+at(xi+1,yi)*fx)*(1-fy)+(at(xi,yi+1)*(1-fx)+at(xi+1,yi+1)*fx)*fy;
+  }
+  return{W:W,H:H,g:g};
+}
+// ink = clearly darker than its own surroundings, so shadows across the card do not count
+function compInk(r){
+  const W=r.W,H=r.H,S=new Float64Array((W+1)*(H+1)),ink=new Uint8Array(W*H),R=Math.round(Math.max(W,H)/36);
+  for(let y=0;y<H;y++){let a=0;for(let x=0;x<W;x++){a+=r.g[y*W+x];S[(y+1)*(W+1)+x+1]=S[y*(W+1)+x+1]+a;}}
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const x0=Math.max(0,x-R),x1=Math.min(W,x+R+1),y0=Math.max(0,y-R),y1=Math.min(H,y+R+1);
+    const m=(S[y1*(W+1)+x1]-S[y0*(W+1)+x1]-S[y1*(W+1)+x0]+S[y0*(W+1)+x0])/((x1-x0)*(y1-y0));
+    ink[y*W+x]=r.g[y*W+x]<m*.86-3?1:0;
+  }
+  return ink;
+}
+/* How many boxes along one side? Try every count and see whether there is a line
+   where each division should be. Counts that divide the true one fit equally
+   well (5 inside 10), so take the largest that still fits. */
+function compProfile(r,ink,vertical){
+  const n=vertical?r.W:r.H,m=vertical?r.H:r.W,p=new Float32Array(n);
+  for(let i=0;i<n;i++){
+    // measured in short lengths, so a line that leans slightly still counts
+    let s=0;const B=12;
+    for(let b=0;b<B;b++){
+      const a=Math.floor(m*b/B),z=Math.floor(m*(b+1)/B);let best=0;
+      for(let d=-2;d<=2;d++){const q=i+d;if(q<0||q>=n)continue;
+        let t=0;for(let j=a;j<z;j++)t+=vertical?ink[j*r.W+q]:ink[q*r.W+j];
+        best=Math.max(best,t/(z-a));}
+      if(best>.55)s++;
+    }
+    p[i]=s/B;
+  }
+  return p;
+}
+function compDivide(p,force){
+  const N=p.length;
+  const peak=(c,tol)=>{let b=-1,at=c;for(let i=Math.max(0,Math.round(c-tol));i<=Math.min(N-1,Math.round(c+tol));i++)
+    if(p[i]>b||(p[i]===b&&Math.abs(i-c)<Math.abs(at-c))){b=p[i];at=i;}return{v:b,at:at};};
+  const fit=n=>{let s=0;for(let k=1;k<n;k++)s+=peak(N*k/n,N/n*.16).v;return s/(n-1);};
+  let n=force||0,score=1;
+  if(!n){
+    const f=[];for(let k=2;k<=30;k++)f.push([k,fit(k)]);
+    const best=Math.max(...f.map(x=>x[1]));
+    n=best<.45?0:f.filter(x=>x[1]>=best*.85).pop()[0];score=best;
+  }
+  if(!n)return null;
+  const cuts=[];
+  for(let k=0;k<=n;k++){const c=N*k/n,q=peak(c,N/n*.16);cuts.push(q.v>.4?q.at:c);}
+  return{n:n,cuts:cuts,score:score};
+}
+/* One box. A ring has a clear middle with ink all the way round it; strokes,
+   crosses and ticks do not. Returns the reading and whether to flag it. */
+function compBox(r,ink,x0,x1,y0,y1){
+  const ix=(x1-x0)*.15,iy=(y1-y0)*.15;
+  x0=Math.round(x0+ix);x1=Math.round(x1-ix);y0=Math.round(y0+iy);y1=Math.round(y1-iy);
+  let n=0,sx=0,sy=0,lx=x1,hx=x0,ly=y1,hy=y0;
+  for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)if(ink[y*r.W+x]){n++;sx+=x;sy+=y;lx=Math.min(lx,x);hx=Math.max(hx,x);ly=Math.min(ly,y);hy=Math.max(hy,y);}
+  const w=x1-x0,h=y1-y0,frac=n/Math.max(1,w*h),span=Math.max((hx-lx)/w,(hy-ly)/h);
+  if(frac<.012||span<.18)return{v:null,sure:frac<.006};
+  const cx=(lx+hx)/2,cy=(ly+hy)/2,RAYS=24;let hit=0,near=0;
+  const rx=(hx-lx)/2,ry=(hy-ly)/2;
+  for(let k=0;k<RAYS;k++){
+    const a=k/RAYS*2*Math.PI;let f=0;
+    for(let t=0;t<=1.45;t+=.03){
+      const x=Math.round(cx+Math.cos(a)*rx*t),y=Math.round(cy+Math.sin(a)*ry*t);
+      if(x<x0||x>=x1||y<y0||y>=y1)break;
+      if(ink[y*r.W+x]){f=1;if(t<.3)near++;break;}
+    }
+    hit+=f;
+  }
+  const ring=hit/RAYS,mid=near/RAYS;
+  if(ring>=.75&&mid<.2)return{v:'m',sure:ring>=.85&&mid<.1};
+  return{v:'h',sure:!(ring>=.62&&mid<.35)&&frac>=.02&&span>=.3};
+}
+function compRead(rows,cols){
+  const c=comp; c.rect=compRectify(c.img,c.pts);
+  const r=c.rect,ink=compInk(r);
+  const V=compDivide(compProfile(r,ink,true),cols),H=compDivide(compProfile(r,ink,false),rows);
+  c.found=!!(V&&H);
+  const v=V||compDivide(new Float32Array(r.W),10),h=H||compDivide(new Float32Array(r.H),10);
+  c.cols=v.n;c.rows=h.n;
+  const grid=[],doubt=[];
+  for(let y=0;y<h.n;y++){grid.push([]);doubt.push([]);
+    for(let x=0;x<v.n;x++){const b=compBox(r,ink,v.cuts[x],v.cuts[x+1],h.cuts[y],h.cuts[y+1]);
+      grid[y].push(b.v);doubt[y].push(!b.sure);}}
+  c.cells=grid;c.doubt=doubt;
+  if(c.swap){c.cells=compFlip(c.cells);c.doubt=compFlip(c.doubt);}
+  // the squared-up picture, to check against
+  const k=document.createElement('canvas');k.width=r.W;k.height=r.H;const x=k.getContext('2d'),d=x.createImageData(r.W,r.H);
+  for(let i=0;i<r.g.length;i++){d.data[i*4]=d.data[i*4+1]=d.data[i*4+2]=r.g[i];d.data[i*4+3]=255;}
+  x.putImageData(d,0,0);c.rectUrl=k.toDataURL('image/jpeg',.7);
+  c.step='check';render();window.scrollTo(0,0);
+}
+function compFlip(g){return g[0].map((_,x)=>g.map(r=>r[x]));}
+function compSwap(){comp.swap=!comp.swap;comp.cells=compFlip(comp.cells);comp.doubt=compFlip(comp.doubt);render();}
+function compResize(dRows,dCols){
+  const c=comp; if(c.swap)[dRows,dCols]=[dCols,dRows];
+  compRead(Math.max(1,Math.min(30,c.rows+dRows)),Math.max(1,Math.min(30,c.cols+dCols)));
+}
+function compTap(y,x){
+  const c=comp,v=c.cells[y][x];
+  c.cells[y][x]=v==='h'?'m':v==='m'?null:'h';
+  if(c.doubt)c.doubt[y][x]=false;
+  render();
+}
+// drag a corner; moves the outline directly so nothing is rebuilt under the finger
+function compDrag(e,i){
+  e.preventDefault();
+  const svg=document.getElementById('compsvg'),el=e.currentTarget;
+  try{el.setPointerCapture(e.pointerId);}catch(x){}
+  const move=ev=>{
+    const b=svg.getBoundingClientRect();
+    comp.pts[i]=[Math.max(0,Math.min(1,(ev.clientX-b.left)/b.width)),Math.max(0,Math.min(1,(ev.clientY-b.top)/b.height))];
+    const [x,y]=[comp.pts[i][0]*comp.img.width,comp.pts[i][1]*comp.img.height];
+    el.setAttribute('transform','translate('+x+' '+y+')');
+    document.getElementById('comppoly').setAttribute('points',compPoly());
+  };
+  const up=()=>{el.removeEventListener('pointermove',move);el.removeEventListener('pointerup',up);el.removeEventListener('pointercancel',up);};
+  el.addEventListener('pointermove',move);el.addEventListener('pointerup',up);el.addEventListener('pointercancel',up);
+}
+function compPoly(){return comp.pts.map(p=>p[0]*comp.img.width+','+p[1]*comp.img.height).join(' ');}
+function compFrameOk(){
+  // corners must still go round in order, or the squaring-up is meaningless
+  const p=comp.pts;
+  const ok=p.every((a,i)=>{const b=p[(i+1)%4],c=p[(i+2)%4];return (b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0])>.002;});
+  if(!ok){notice('Check the corners','The outline is crossed over or too small. Put one corner on each corner of the score boxes.');return;}
+  compRead();
+}
+
+/* ---------- saving ---------- */
+function compSave(){
+  const c=comp,n=c.cells?compCount(c.cells):{hit:parseInt(c.hit,10),shot:parseInt(c.shot,10)};
+  if(!(n.shot>0)||!(n.hit>=0)||n.hit>n.shot){notice('Check the score','Enter the hits and the number of targets. Hits cannot be more than targets.');return;}
+  const rec={id:c.id||newId(),date:c.date||new Date().toISOString().slice(0,10),event:c.event.trim(),ground:c.ground.trim(),
+    discipline:c.discipline,shooterId:c.shooterId,hit:n.hit,shot:n.shot,cells:c.cells||null,updatedAt:Date.now()};
+  if(rec.ground){
+    const known=db.grounds.find(g=>gkey(g)===gkey(rec.ground));
+    if(known)rec.ground=known; else db.grounds.push(rec.ground);
+  }
+  db.comps=db.comps.filter(x=>x.id!==rec.id).concat(rec);
+  comp=null;save();render();window.scrollTo(0,0);
+}
+function compEdit(id){
+  const r=db.comps.find(x=>x.id===id); if(!r)return;
+  comp=Object.assign(compBlank(),r,{cells:r.cells?r.cells.map(x=>x.slice()):null,hit:String(r.hit),shot:String(r.shot)});
+  render();window.scrollTo(0,0);
+}
+function compDelete(id){confirmSheet('Delete this competition?','The score will be removed from this phone. This cannot be undone.','Delete',
+  ()=>{db.comps=db.comps.filter(x=>x.id!==id);comp=null;save();render();});}
+function compDisc(k){return DISCIPLINES[k]?DISCIPLINES[k].name:'Other';}
+
+function vComps(){
+  if(comp&&comp.step==='frame')return compFrameView();
+  if(comp)return compCheckView();
+  const all=db.comps.slice().sort((a,b)=>b.date.localeCompare(a.date)||(b.updatedAt||0)-(a.updatedAt||0));
+  const s=me(),mine=all.filter(c=>!s||c.shooterId===s.id);
+  const sum=l=>{const h=l.reduce((a,c)=>a+c.hit,0),n=l.reduce((a,c)=>a+c.shot,0);return n?(h/n*100).toFixed(1)+'%':'—';};
+  const best=mine.slice().sort((a,b)=>b.hit/b.shot-a.hit/a.shot)[0];
+  const kinds=[...new Set(mine.map(c=>c.discipline))];
+  return `<div class="card"><h2 class="stencil">Add a competition score</h2>
+    <p class="muted" style="margin-bottom:10px">Photograph your score card and the app counts the hits and misses. You check them before saving, and the photo is not kept.</p>
+    <div class="row"><button class="btn clay" style="flex:1" onclick="compPick('camera')">Scan card</button>
+      <button class="btn ghost" style="flex:1" onclick="compPick('file')">Choose photo</button></div>
+    <button class="btn ghost" style="margin-top:8px" onclick="comp=compBlank();render()">Enter score by hand</button>
+  </div>
+  ${mine.length?`<div class="card"><h2 class="stencil">Competition record</h2>
+    <div class="grid3">
+      <div class="stat"><b>${mine.length}</b><span>Entered</span></div>
+      <div class="stat"><b>${sum(mine)}</b><span>Average</span></div>
+      <div class="stat"><b>${best.hit}/${best.shot}</b><span>Best</span></div></div>
+    ${kinds.length>1?kinds.map(k=>`<div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;padding-top:8px"><span>${esc(compDisc(k))}</span><span>${sum(mine.filter(c=>c.discipline===k))}</span></div>`).join(''):''}
+    <div class="tiny" style="margin-top:10px">Average is all hits over all targets. Competition scores stay out of your practice stats.</div></div>`:''}
+  ${all.length?`<div class="card"><h2 class="stencil">Scores</h2>
+    ${all.map(c=>`<button style="display:flex;width:100%;text-align:left;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--rule)" onclick="compEdit('${c.id}')">
+      <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:14px">${esc(c.event||c.ground||'Competition')}</div>
+        <div class="tiny">${esc([c.date,c.event?c.ground:'',compDisc(c.discipline),s&&c.shooterId!==s.id?shooter(c.shooterId).name:''].filter(Boolean).join(' · '))}</div></div>
+      <div style="text-align:right"><div class="mono" style="font-weight:900;font-size:17px">${c.hit}/${c.shot}</div><div class="tiny">${Math.round(c.hit/c.shot*100)}%</div></div>
+    </button>`).join('')}</div>`:''}`;
+}
+function compFrameView(){
+  const c=comp,W=c.img.width,H=c.img.height,R=Math.max(W,H);
+  return `<div class="card"><h2 class="stencil">Frame the score boxes</h2>
+    <p class="muted" style="margin-bottom:10px">Drag the four corners onto the corners of the hit and miss boxes. Leave out names, stand numbers and total columns.</p>
+    <svg id="compsvg" viewBox="0 0 ${W} ${H}" style="width:100%;display:block;border-radius:8px;touch-action:none">
+      <image href="${c.url}" width="${W}" height="${H}"/>
+      <polygon id="comppoly" points="${compPoly()}" fill="rgba(232,98,29,.12)" stroke="#e8621d" stroke-width="${R/250}"/>
+      ${c.pts.map((p,i)=>`<g transform="translate(${p[0]*W} ${p[1]*H})" style="cursor:grab;touch-action:none" onpointerdown="compDrag(event,${i})">
+        <circle r="${R/16}" fill="transparent"/><circle r="${R/45}" fill="rgba(232,98,29,.35)" stroke="#e8621d" stroke-width="${R/250}"/></g>`).join('')}
+    </svg>
+    <div class="row" style="margin-top:12px"><button class="btn ghost" onclick="comp=null;render()">Cancel</button>
+      <button class="btn clay" onclick="compFrameOk()">Read card</button></div></div>`;
+}
+function compCheckView(){
+  const c=comp,n=c.cells?compCount(c.cells):null,flags=c.doubt?c.doubt.reduce((a,r)=>a+r.filter(Boolean).length,0):0;
+  const want=parseInt(c.cardTotal,10),off=n&&want>=0&&want!==n.hit;
+  const step=(label,val,dr,dc)=>`<div style="flex:1"><label class="lbl">${label}</label><div style="display:flex;align-items:center;gap:6px">
+    <button class="btn ghost sm" aria-label="Fewer: ${label}" onclick="compResize(${-dr},${-dc})">−</button><b class="mono" style="flex:1;text-align:center">${val}</b>
+    <button class="btn ghost sm" aria-label="More: ${label}" onclick="compResize(${dr},${dc})">+</button></div></div>`;
+  return `${c.cells?`<div class="card"><h2 class="stencil">Check the card</h2>
+    ${c.rectUrl?`${c.found?'':`<p class="muted" style="color:var(--miss);margin-bottom:8px">The box lines could not be found, so the boxes below are a guess. Set the numbers to match your card, or go back and reframe.</p>`}
+      <img src="${c.rectUrl}" alt="Score boxes from the card" style="width:100%;max-height:280px;object-fit:contain;border-radius:8px;background:var(--paper-2);margin-bottom:10px">
+      <div class="row" style="margin-bottom:8px">${step('Stands',c.cells.length,1,0)}${step('Boxes a stand',c.cells[0].length,0,1)}</div>
+      <button class="btn ghost sm" style="width:100%;margin-bottom:10px" onclick="compSwap()">Stands run ${c.swap?'across':'down'} the card · swap</button>`:''}
+    <div class="tiny" style="margin-bottom:8px">Green / is a hit, red O is a miss, grey is no target. Tap a box to change it.${flags?` <b style="color:var(--clay)">${flags} outlined box${flags===1?' is':'es are'} uncertain.</b>`:''}</div>
+    <div style="overflow-x:auto">${c.cells.map((row,y)=>{const t=compCount([row]);return `<div style="display:flex;align-items:center;gap:3px;margin-bottom:3px">
+      <span class="tiny" style="flex:0 0 16px">${y+1}</span>
+      ${row.map((v,x)=>`<button aria-label="Stand ${y+1} target ${x+1}: ${v==='h'?'hit':v==='m'?'miss':'none'}" onclick="compTap(${y},${x})" class="pip ${v||''}" style="flex:1 0 22px;height:30px;width:auto${c.doubt&&c.doubt[y][x]?';box-shadow:0 0 0 2px var(--clay)':''}">${v==='h'?'/':v==='m'?'O':''}</button>`).join('')}
+      <span class="mono" style="flex:0 0 36px;text-align:right;font-size:11px;font-weight:900">${t.hit}/${t.shot}</span></div>`;}).join('')}</div>
+    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:10px"><span class="mono" style="font-size:26px;font-weight:900">${n.hit}/${n.shot}</span>
+      <span style="font-size:12px;font-weight:700">${n.hit} hit · ${n.shot-n.hit} missed${n.shot?' · '+Math.round(n.hit/n.shot*100)+'%':''}</span></div>
+    <label class="lbl" style="margin-top:10px">Total written on the card (optional check)</label>
+    <input class="field" inputmode="numeric" value="${esc(c.cardTotal)}" onchange="comp.cardTotal=this.value;render()">
+    ${off?`<p class="muted" style="color:var(--miss);margin-top:6px">The card says ${want} but the boxes add up to ${n.hit}. Check the boxes before saving.</p>`:n&&want===n.hit?'<p class="muted" style="color:var(--hit);margin-top:6px">Matches the boxes.</p>':''}
+  </div>`:`<div class="card"><h2 class="stencil">Score</h2><div class="grid2">
+    <div><label class="lbl">Hits</label><input class="field" inputmode="numeric" value="${esc(c.hit)}" oninput="comp.hit=this.value" aria-label="Hits"></div>
+    <div><label class="lbl">Targets</label><input class="field" inputmode="numeric" value="${esc(c.shot)}" oninput="comp.shot=this.value" aria-label="Targets"></div></div></div>`}
+  <div class="card"><h2 class="stencil">Competition</h2>
+    <label class="lbl">Event</label><input class="field" style="margin-bottom:10px" value="${esc(c.event)}" oninput="comp.event=this.value" aria-label="Event">
+    <label class="lbl">Ground</label><input class="field" style="margin-bottom:10px" list="clist" value="${esc(c.ground)}" oninput="comp.ground=this.value" aria-label="Ground">
+    <datalist id="clist">${db.grounds.map(g=>`<option value="${esc(g)}">`).join('')}</datalist>
+    <div class="grid2"><div><label class="lbl">Date</label><input class="field" type="date" value="${esc(c.date)}" onchange="comp.date=this.value" aria-label="Date"></div>
+      <div><label class="lbl">Discipline</label><select class="field" onchange="comp.discipline=this.value" aria-label="Discipline">
+        ${Object.keys(DISCIPLINES).concat('other').map(k=>`<option value="${k}" ${c.discipline===k?'selected':''}>${esc(compDisc(k))}</option>`).join('')}</select></div></div>
+    ${db.shooters.length>1?`<label class="lbl" style="margin-top:10px">Shooter</label><select class="field" onchange="comp.shooterId=this.value" aria-label="Shooter">
+      ${db.shooters.map(s=>`<option value="${s.id}" ${c.shooterId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>`:''}
+    <button class="btn clay" style="margin-top:14px" onclick="compSave()">Save competition</button>
+    ${c.img?'<button class="btn ghost" style="margin-top:8px" onclick="comp.step=\'frame\';render();window.scrollTo(0,0)">Reframe the photo</button>':''}
+    <button class="btn ghost" style="margin-top:8px" onclick="comp=null;render()">Cancel</button>
+    ${c.id?`<button class="btn ghost" style="margin-top:8px;color:var(--miss)" onclick="compDelete('${c.id}')">Delete</button>`:''}
+  </div>`;
 }
 
 /* =============================================================================
