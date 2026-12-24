@@ -58,6 +58,18 @@ body.dark{
 .rp-ends{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:10px}.rp-ends b{color:var(--text);font-size:13px}
 .rp-pin{display:flex;flex-direction:column;align-items:center;min-width:34px;padding:4px 7px 5px;background:#12161d;color:#fff;border:2px solid #fff;border-radius:10px;box-shadow:0 2px 6px rgba(0,0,0,.35)}
 .rp-pin b{font-size:14px;font-weight:900;line-height:1.1}.rp-pin span{font-size:10px;font-weight:700}.rp-pin.on{background:#b9470f}
+.rp-share{color:#fbf9f4;font-weight:800;font-size:13px;padding:12px 6px}
+.rp-views{position:absolute;left:8px;right:8px;bottom:8px;display:flex;gap:6px;align-items:center}
+.rp-views>div{flex:1;display:flex;gap:2px;overflow-x:auto;background:rgba(18,22,29,.85);border-radius:10px;padding:3px}
+.rp-views button{color:#fbf9f4;font-size:12px;font-weight:800;padding:11px 10px;border-radius:8px;white-space:nowrap}
+.rp-views>button{background:rgba(18,22,29,.85);border-radius:10px;font-size:18px;line-height:1;padding:10px 11px}
+.rp-views [aria-pressed=true]{background:#fbf9f4;color:#12161d}
+#rp-views:not([style*=none])~*,.rp-map:has(#rp-views:not([style*=none])) .maplibregl-ctrl-bottom-right{bottom:58px}
+#rp-map{touch-action:none}
+.rp-out{position:absolute;left:0;right:0;bottom:0;z-index:5;background:var(--paper);padding:18px 16px calc(16px + var(--safe-b));border-radius:16px 16px 0 0;box-shadow:0 -6px 24px rgba(0,0,0,.35)}
+.rp-out h3{font-size:19px;font-weight:900}.rp-out p{font-size:13px;color:var(--muted);margin:6px 0 14px}.rp-out .btn{margin-bottom:8px}
+.rp-bar{height:8px;border-radius:4px;background:var(--rule);overflow:hidden;margin-bottom:14px}.rp-bar i{display:block;height:100%;width:0;background:var(--clay)}
+.rp-map .maplibregl-ctrl-attrib{font-size:10px;line-height:15px}
 .rp-dot{width:18px;height:18px;border-radius:50%;background:#e8621d;border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.5);z-index:4}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%}
@@ -5244,18 +5256,21 @@ function rpHm(t){return new Date(t).toLocaleTimeString([],{hour:'2-digit',minute
 async function replayOpen(id){
   const r=db.rounds.find(x=>x.id===id); if(!r||!rpCan(r))return;
   closeSheet();replayClose();
-  const S=rpSteps(r),me=rp={r:r,S:S,u:0,play:false,three:false,free:false,marks:[],bear:0,still:!!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)};
+  const S=rpSteps(r),me=rp={r:r,S:S,u:0,play:false,three:false,marks:[],bear:0,view:'behind',turn:0,tip:0,near:0,pace:1,still:!!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)};
   const t0=S[0].from,t1=Math.max(S[S.length-1].to,t0+1),pc=t=>((t-t0)/(t1-t0)*100).toFixed(2);
   const el=document.createElement('div');el.id='replay';el.setAttribute('role','dialog');el.setAttribute('aria-label','Replay of the day');
   el.innerHTML=`<div class="rp-top"><div style="flex:1;min-width:0"><b>${esc(r.ground||'Round')}</b><span>${esc(r.date)}</span></div>
       <div class="rp-seg" role="group" aria-label="View"><button id="rp-2d" aria-pressed="true" onclick="rpView(false)">Map</button><button id="rp-3d" aria-pressed="false" onclick="rpView(true)">3D</button></div>
+      <button class="rp-share" onclick="rpShare()">Share</button>
       <button class="rp-x" onclick="replayClose()" aria-label="Close">&#10005;</button></div>
-    <div class="rp-map"><div id="rp-map"></div><div id="rp-msg" class="rp-msg" aria-live="polite">Loading the map…</div><div id="rp-note" class="rp-note"></div></div>
+    <div class="rp-map"><div id="rp-map"></div><div id="rp-msg" class="rp-msg" aria-live="polite">Loading the map…</div><div id="rp-note" class="rp-note"></div>
+      <div id="rp-views" class="rp-views" style="display:none"><div role="group" aria-label="Camera">${Object.keys(RP_VIEWS).map(k=>`<button data-v="${k}" aria-pressed="${k==='behind'}" onclick="rpLook('${k}')">${RP_VIEWS[k][0]}</button>`).join('')}</div>
+        <button aria-label="Turn left" onclick="rpTurn(-30)">&#8634;</button><button aria-label="Turn right" onclick="rpTurn(30)">&#8635;</button></div></div>
     <div class="rp-bot"><div id="rp-card"></div>
       <div class="rp-line"><div class="rp-track">${S.map(x=>`<i style="left:${pc(x.from)}%;width:max(4px,${(pc(x.to)-pc(x.from)).toFixed(2)}%)"></i>`).join('')}</div>
         <input type="range" id="rp-t" min="${t0}" max="${t1}" step="1" value="${t0}" aria-label="Time of day" oninput="rpSeek(+this.value)"></div>
       <div class="rp-ends"><span>${rpHm(t0)}</span><b id="rp-now"></b><span>${rpHm(t1)}</span></div>
-      <div class="row"><button class="btn ghost" style="flex:1" onclick="rpStep(-1)">Back</button><button class="btn clay" style="flex:1.4" id="rp-play" onclick="rpPlay()">Play</button><button class="btn ghost" style="flex:1" onclick="rpStep(1)">Next</button></div></div>`;
+      <div class="row"><button class="btn ghost" style="flex:1" onclick="rpStep(-1)">Back</button><button class="btn clay" style="flex:1.4" id="rp-play" onclick="rpPlay()">Play</button><button class="btn ghost" style="flex:1" onclick="rpStep(1)">Next</button></div></div><div id="rp-out" class="rp-out" style="display:none"></div>`;
   document.body.appendChild(el);
   me.key=e=>{if(e.key==='Escape')replayClose();};document.addEventListener('keydown',me.key);
   el.querySelector('.rp-x').focus();
@@ -5269,6 +5284,7 @@ async function replayOpen(id){
 function replayClose(){
   const me=rp; if(!me)return; rp=null;
   cancelAnimationFrame(me.raf);document.removeEventListener('keydown',me.key);
+  rpHalt(me);if(me.file)URL.revokeObjectURL(me.file.url);
   try{if(me.map)me.map.remove();}catch(e){}
   const el=document.getElementById('replay');if(el)el.remove();
 }
@@ -5299,12 +5315,13 @@ function rpMap(me,M){
   let drew=false;
   map.on('data',e=>{if(e.sourceId==='shade'&&e.tile&&!drew){drew=true;rpSay(me,'');}});
   map.on('error',()=>{if(!drew)rpSay(me,navigator.onLine===false?'No signal, so the map can’t load.':'Some of the map couldn’t load.');});
-  // a finger on the map takes the camera; Play or Next gives it back
-  ['dragstart','rotatestart','pitchstart','zoomstart'].forEach(k=>map.on(k,e=>{if(e.originalEvent)me.free=true;}));
+  // the credit is shown in full to begin with, then folds to its (i) button
+  setTimeout(()=>{if(rp===me){const a=document.querySelector('#rp-map .maplibregl-ctrl-attrib');if(a){a.classList.remove('maplibregl-compact-show');a.removeAttribute('open');}}},6000);
   map.on('load',()=>{
     if(rp!==me)return; me.ready=true;
     map.addSource('walk',{type:'geojson',data:{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:P.length>1?P:[P[0],P[0]]}}});
     map.addLayer({id:'walk',type:'line',source:'walk',paint:{'line-color':'#12161d','line-width':2.5,'line-dasharray':[1.5,2]}});
+    rpHands(me);
     if(me.three)rpView(true); else rpDraw();
   });
   const mine=rpMine(me.r);
@@ -5320,7 +5337,7 @@ function rpMap(me,M){
   me.shown=null;rpDraw();
 }
 function rpView(three){
-  const me=rp; if(!me)return; me.three=three;me.free=false;
+  const me=rp; if(!me)return; me.three=three;
   document.getElementById('rp-2d').setAttribute('aria-pressed',!three);document.getElementById('rp-3d').setAttribute('aria-pressed',three);
   if(me.ready){
     me.map.setCenterClampedToGround(!three);
@@ -5328,8 +5345,10 @@ function rpView(three){
     if(three)me.map.once('idle',()=>{if(rp===me&&me.three){rpTint(me);me.map.triggerRepaint();if(!me.play)rpDraw();}});
     me.map.setPaintProperty('shade','hillshade-exaggeration',three?.8:.55);
     if(!three)me.map.fitBounds(me.box,{padding:60,maxZoom:17,pitch:0,bearing:0,duration:me.still?0:900});
-    else{me.bear=rpAim(me);me.map.easeTo(Object.assign(rpCam(me),{duration:me.still?0:1400}));me.hold=performance.now()+(me.still?0:1400);}
+    else{me.bear=rpAim(me);me.turn=me.tip=me.near=0;rpGlide(me,1400);}
+    ['dragPan','dragRotate','touchZoomRotate','touchPitch','scrollZoom','doubleClickZoom','keyboard'].forEach(k=>me.map[k]&&me.map[k][three?'disable':'enable']());
   }
+  document.getElementById('rp-views').style.display=three?'':'none';rpRun();
   rpDraw();
 }
 function rpAim(me){
@@ -5337,19 +5356,49 @@ function rpAim(me){
   if(a)for(let k=i+1;k<S.length;k++)if(S[k].at){const b=rpBearing(a,S[k].at);if(b!==null)return b;}
   return me.bear;
 }
+/* Each view is a zoom and a tilt. What the shooter does with a finger is kept as
+   an offset on top, so the camera still follows while they look around. */
+var RP_VIEWS={behind:['Behind',16.1,64],ground:['Low',17.6,74],high:['High',15.8,38],orbit:['Orbit',16.1,60],all:['All',0,52]};
 function rpCam(me){
+  const V=RP_VIEWS[me.view],all=me.view==='all';
   // stand the camera on the ground: the terrain arrives in pieces, so ease to its height
-  const at=rpPoint(me.S,me.u),e=me.map.queryTerrainElevation(at);
+  const at=all?[(me.box[0][0]+me.box[1][0])/2,(me.box[0][1]+me.box[1][1])/2]:rpPoint(me.S,me.u),e=me.map.queryTerrainElevation(at);
   if(e!=null&&isFinite(e))me.up=me.up==null||!me.play?e:me.up+(e-me.up)*.12;
-  const now=performance.now();
-  if(!me.play||!me.tiltAt||now-me.tiltAt>200){me.tiltAt=now;me.tiltTo=rpTilt(me,at,me.up||0);}
-  me.tilt=me.tilt==null||!me.play?me.tiltTo:me.tilt+(me.tiltTo-me.tilt)*.05;
-  return {center:at,zoom:16.1,pitch:me.tilt,bearing:me.bear,elevation:me.up||0};
+  const wide=all?(me.wide=me.wide||Math.min(17,me.map.cameraForBounds(me.box,{padding:50,maxZoom:17}).zoom-.3)):V[1];
+  const zoom=Math.max(12.5,Math.min(18.4,wide+me.near)),bearing=((all?0:me.bear)+me.turn)%360,want=Math.max(0,Math.min(75,V[2]+me.tip)),now=performance.now();
+  if(!me.play||!me.tiltAt||now-me.tiltAt>200){me.tiltAt=now;me.tiltTo=rpTilt(me,at,me.up||0,want,zoom,bearing);}
+  me.tilt=me.tilt==null||!me.play||me.finger?me.tiltTo:me.tilt+(me.tiltTo-me.tilt)*.05;
+  return {center:at,zoom:zoom,pitch:me.tilt,bearing:bearing,elevation:me.up||0};
+}
+function rpGlide(me,ms){
+  if(!me.ready||!me.three)return; me.map.easeTo(Object.assign(rpCam(me),{duration:me.still?0:ms}));me.hold=performance.now()+(me.still?0:ms);
+}
+function rpLook(v){
+  const me=rp; if(!me)return; me.view=v;me.turn=me.tip=me.near=0;me.tilt=null;
+  document.querySelectorAll('#rp-views [data-v]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v));
+  rpGlide(me,900);rpRun();
+}
+function rpTurn(d){const me=rp; if(!me)return; me.turn+=d;rpGlide(me,350);}
+/* One finger turns and tilts, two fingers or a wheel zoom. The map's own
+   gestures are off in 3D because they would fight the camera. */
+function rpHands(me){
+  const c=me.map.getCanvasContainer(),P=new Map();let gap=0;
+  const spread=()=>{const v=[...P.values()];return v.length>1?Math.hypot(v[0].x-v[1].x,v[0].y-v[1].y):0;};
+  const on=(t,f,o)=>c.addEventListener(t,e=>{if(me.three&&rp===me)f(e);},o);
+  on('pointerdown',e=>{if(e.target.closest('.rp-pin'))return;P.set(e.pointerId,{x:e.clientX,y:e.clientY});gap=spread();me.finger=true;me.hold=0;try{c.setPointerCapture(e.pointerId);}catch(x){}});
+  on('pointermove',e=>{
+    const p=P.get(e.pointerId); if(!p)return; const dx=e.clientX-p.x,dy=e.clientY-p.y;p.x=e.clientX;p.y=e.clientY;
+    if(P.size>1){const g=spread();if(gap&&g)me.near=Math.max(-3,Math.min(2.5,me.near+Math.log2(g/gap)));gap=g;}
+    else{me.turn-=dx*.45;const V=RP_VIEWS[me.view][2];me.tip=Math.max(-V,Math.min(75-V,me.tip+dy*-.25));}
+    if(!me.play)rpDraw();
+  });
+  const up=e=>{P.delete(e.pointerId);gap=spread();me.finger=P.size>0;};on('pointerup',up);on('pointercancel',up);
+  on('wheel',e=>{e.preventDefault();me.hold=0;me.near=Math.max(-3,Math.min(2.5,me.near-e.deltaY*.002));if(!me.play)rpDraw();},{passive:false});
 }
 // the lowest camera angle with no hill in the way
-function rpTilt(me,at,up){
-  const rad=Math.PI/180,c=Math.cos(at[1]*rad),far=me.map.getContainer().clientHeight/2/Math.tan(18.4*rad)*40075016*c/(512*Math.pow(2,16.1)),b=(me.bear+180)*rad;
-  for(let p=64;p>24;p-=8){
+function rpTilt(me,at,up,want,zoom,bearing){
+  const rad=Math.PI/180,c=Math.cos(at[1]*rad),far=me.map.getContainer().clientHeight/2/Math.tan(18.4*rad)*40075016*c/(512*Math.pow(2,zoom)),b=(bearing+180)*rad;
+  for(let p=want;p>24;p-=8){
     let ok=true;
     for(let k=1;k<=14&&ok;k++){
       const d=far*k/14,h=d*Math.sin(p*rad),e=me.map.queryTerrainElevation([at[0]+h*Math.sin(b)/(111320*c),at[1]+h*Math.cos(b)/111320]);
@@ -5357,7 +5406,7 @@ function rpTilt(me,at,up){
     }
     if(ok)return p;
   }
-  return 24;
+  return Math.min(want,24);
 }
 // tint the ground from low to high across the heights around the stands
 function rpTint(me){
@@ -5385,36 +5434,147 @@ function rpDraw(){
   document.getElementById('rp-t').value=t;document.getElementById('rp-t').setAttribute('aria-valuetext',rpHm(t));
   document.getElementById('rp-now').textContent=rpHm(t);
   document.getElementById('rp-play').textContent=me.play?'Pause':me.u>=S.length-1?'Play again':'Play';
-  document.getElementById('rp-note').textContent=(S.filter(k=>k.at).length>1?'Dashed line: straight between stands, not the path walked. ':'')+(me.three?'Heights stretched ×'+RP_TALL+'.':'');
+  document.getElementById('rp-note').textContent=(S.filter(k=>k.at).length>1?'Dashed line: straight between stands, not the path walked. ':'')+(me.three?'Drag to look around. Heights stretched ×'+RP_TALL+'.':'');
   if(me.dot){me.dot.setLngLat(rpPoint(S,me.u));me.dot.getElement().style.display=going?'':'none';}
-  if(me.ready&&me.three&&!me.free&&!(me.hold>performance.now()))me.map.jumpTo(rpCam(me));
+  if(me.ready&&me.three&&!(me.hold>performance.now()))me.map.jumpTo(rpCam(me));
 }
+function rpSpin(me){return me.three&&me.view==='orbit'&&!me.still;}
+function rpRun(){const me=rp;if(me&&(me.play||rpSpin(me))){cancelAnimationFrame(me.raf);me.last=0;me.raf=requestAnimationFrame(rpTick);}}
 function rpTick(now){
-  const me=rp; if(!me||!me.play)return;
+  const me=rp; if(!me||!(me.play||rpSpin(me)))return;
   const dt=Math.min(now-(me.last||now),100);me.last=now;
   const S=me.S,i=Math.floor(me.u);
-  if(me.hold>now){}                                              // let the move into 3D finish first
-  else if(me.u===i&&(me.dwell||0)<1){me.dwell=Math.min(1,(me.dwell||0)+dt/RP_DWELL);if(i>=S.length-1&&me.dwell>=1)me.play=false;}
+  if(me.hold>now||!me.play){}                                        // let the move into 3D finish first
+  else if(me.u===i&&(me.dwell||0)<1){me.dwell=Math.min(1,(me.dwell||0)+dt/(RP_DWELL*me.pace));if(i>=S.length-1&&me.dwell>=1)me.play=false;}
   else if(me.still){me.u=i+1;me.dwell=0;}
-  else{me.u+=dt/RP_MOVE;if(me.u>=i+1){me.u=i+1;me.dwell=0;}}
+  else{me.u+=dt/(RP_MOVE*me.pace);if(me.u>=i+1){me.u=i+1;me.dwell=0;}}
   // turn gently toward where we are heading
+  if(rpSpin(me)&&!me.finger)me.turn+=dt*.012;
   const aim=rpAim(me),d=((aim-me.bear+540)%360)-180;me.bear+=me.still?d:d*(1-Math.exp(-dt/900));
   rpDraw();
-  if(me.play)me.raf=requestAnimationFrame(rpTick);
+  if(me.play||rpSpin(me))me.raf=requestAnimationFrame(rpTick);
 }
 function rpPlay(){
-  const me=rp; if(!me)return; me.play=!me.play;me.dragT=null;
-  if(me.play){if(me.u>=me.S.length-1){me.u=0;me.dwell=0;}me.free=false;me.last=0;me.u===Math.floor(me.u)&&(me.dwell=me.dwell>=1?0:me.dwell||0);cancelAnimationFrame(me.raf);me.raf=requestAnimationFrame(rpTick);}
+  const me=rp; if(!me||me.rec)return; me.play=!me.play;me.dragT=null;
+  if(me.play){if(me.u>=me.S.length-1){me.u=0;me.dwell=0;}me.last=0;me.u===Math.floor(me.u)&&(me.dwell=me.dwell>=1?0:me.dwell||0);rpRun();}
   rpDraw();
 }
 function rpGo(i){
-  const me=rp; if(!me)return; me.play=false;me.free=false;me.dwell=0;me.dragT=null;me.u=Math.max(0,Math.min(i,me.S.length-1));
+  const me=rp; if(!me||me.rec)return; me.play=false;me.dwell=0;me.dragT=null;me.u=Math.max(0,Math.min(i,me.S.length-1));
   me.bear=rpAim(me);
-  if(me.ready&&me.three){me.map.easeTo(Object.assign(rpCam(me),{duration:me.still?0:900}));me.hold=performance.now()+(me.still?0:900);}
+  rpGlide(me,900);
   rpDraw();
 }
 function rpStep(d){if(rp)rpGo(d<0?Math.ceil(rp.u)-1:Math.floor(rp.u)+1);}
-function rpSeek(t){const me=rp; if(!me)return; me.play=false;me.free=false;me.hold=0;me.u=rpFrom(me.S,t);me.dwell=0;me.dragT=t;if(me.three)me.bear=rpAim(me);rpDraw();}
+function rpSeek(t){const me=rp; if(!me)return; me.play=false;me.hold=0;me.u=rpFrom(me.S,t);me.dwell=0;me.dragT=t;if(me.three)me.bear=rpAim(me);rpDraw();}
+
+/* ---------- sharing a replay ----------
+   A video is the one thing every chat app plays. The map, pins and card are drawn
+   onto a second canvas and recorded as the replay runs, so it takes as long as it
+   plays. MP4 where the phone can make it, since WebM is refused by some apps. */
+var RP_W=720,RP_H=1280,RP_LONG=60000;
+function rpKind(){
+  if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream)return null;
+  return ['video/mp4;codecs=avc1.42E01F','video/mp4;codecs=avc1.4D401F','video/mp4;codecs=avc1','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))||null;
+}
+function rpSecs(me){const n=me.S.length,t=n*RP_DWELL+(n-1)*RP_MOVE;return Math.min(t,RP_LONG);}
+function rpOut(html){const e=document.getElementById('rp-out');if(e){e.innerHTML=html;e.style.display=html?'':'none';}}
+function rpShare(){
+  const me=rp; if(!me||me.rec)return; me.play=false;rpDraw();
+  if(!me.ready){rpOut('<h3>Share</h3><p>The map has to load first.</p><button class="btn ghost" onclick="rpOut(\'\')">Close</button>');return;}
+  const k=rpKind(),s=Math.round(rpSecs(me)/1000);
+  rpOut(`<h3>Share this replay</h3><p>${k?'The video uses the '+(me.three?'3D view you have chosen':'flat map. Switch to 3D first for a flythrough')+' and takes about '+s+' seconds to make.'+(/mp4/.test(k)?'':' This browser can only make WebM videos, which some apps won’t play.'):'This browser can’t make videos, but you can share a picture.'} It shows names, scores and where the ground is.</p>
+    ${k?'<button class="btn clay" onclick="rpRecord()">Make a video</button>':''}
+    <button class="btn ghost" onclick="rpPicture()">Picture of this view</button><button class="btn ghost" onclick="rpOut('')">Cancel</button>`);
+}
+function rpFit(c,t,w){t=String(t);if(c.measureText(t).width<=w)return t;while(t&&c.measureText(t+'…').width>w)t=t.slice(0,-1);return t+'…';}
+// one frame of the video. Called as the map finishes drawing, while its pixels are still there to copy.
+function rpFrame(me,c){
+  const src=me.map.getCanvas(),box=me.map.getContainer(),w=box.clientWidth,h=box.clientHeight,top=96,mh=880,F=(z,b)=>{c.font=b+' '+z+'px ui-sans-serif,system-ui,-apple-system,Roboto,sans-serif';};
+  const k=Math.max(RP_W/w,mh/h),ox=(RP_W-w*k)/2,oy=top+(mh-h*k)/2,r=me.r,S=me.S;
+  c.textBaseline='alphabetic';c.textAlign='left';
+  c.save();c.beginPath();c.rect(0,top,RP_W,mh);c.clip();c.drawImage(src,ox,oy,w*k,h*k);
+  const i=Math.min(Math.floor(me.u),S.length-1),going=me.u>i,z=going?S[i+1]:S[i];
+  const round=(x,y,a,b,q)=>{c.beginPath();if(c.roundRect)c.roundRect(x,y,a,b,q);else c.rect(x,y,a,b);};
+  me.marks.map(m=>({m:m,e:m.getElement(),p:me.map.project(m.getLngLat())})).sort((a,b)=>a.e.classList.contains('on')-b.e.classList.contains('on')||a.p.y-b.p.y).forEach(o=>{
+    if(parseFloat(o.e.style.opacity||1)<.5)return;
+    const x=ox+o.p.x*k,y=oy+o.p.y*k,t=[...o.e.children].map(q=>q.textContent),ph=t[1]?74:50;
+    c.fillStyle=o.e.classList.contains('on')?'#b9470f':'#12161d';c.strokeStyle='#fff';c.lineWidth=4;round(x-32,y-ph,64,ph,16);c.fill();c.stroke();
+    c.fillStyle='#fff';c.textAlign='center';F(28,900);c.fillText(t[0],x,y-ph+34);if(t[1]){F(20,700);c.fillText(t[1],x,y-ph+60);}
+  });
+  if(going){const p=me.map.project(me.dot.getLngLat());c.beginPath();c.arc(ox+p.x*k,oy+p.y*k,15,0,7);c.fillStyle='#e8621d';c.fill();c.strokeStyle='#fff';c.lineWidth=5;c.stroke();}
+  // the map makers' credit has to travel with the picture
+  c.textAlign='right';F(13,600);const cr='© OpenFreeMap © OpenMapTiles © OpenStreetMap · Terrain: Mapzen, © Environment Agency 2015',cw=c.measureText(cr).width;
+  c.fillStyle='rgba(255,255,255,.8)';c.fillRect(RP_W-cw-16,top+mh-26,cw+16,26);c.fillStyle='#12161d';c.fillText(cr,RP_W-8,top+mh-8);
+  c.restore();
+  c.fillStyle='#12161d';c.fillRect(0,0,RP_W,top);c.fillStyle='#fbf9f4';c.textAlign='left';F(34,900);c.fillText(rpFit(c,r.ground||'Round',480),28,46);
+  F(22,600);c.fillStyle='#aab4c0';c.fillText(r.date,28,78);c.textAlign='right';F(24,900);c.fillStyle='#ff8b47';c.fillText('CLAYSCORE',RP_W-28,58);
+  const y=top+mh;c.fillStyle='#fbf9f4';c.fillRect(0,y,RP_W,RP_H-y);c.textAlign='left';c.fillStyle='#12161d';F(40,900);c.fillText((going?'On to stand ':'Stand ')+z.n,28,y+54);
+  const T=t=>{c.textAlign='right';F(30,800);c.fillText(t,RP_W-28,y+52);};T(document.getElementById('rp-now').textContent);
+  c.textAlign='left';F(22,600);c.fillStyle='#59616e';c.fillText(rpFit(c,document.querySelector('#rp-card p').textContent,RP_W-56),28,y+88);
+  const ids=r.shooterIds.slice(0,6),cols=ids.length>3?3:ids.length,cw2=(RP_W-56-(cols-1)*12)/cols,two=ids.length>3,rh=two?72:120;
+  ids.forEach((id,n)=>{
+    const x=28+(n%cols)*(cw2+12),yy=y+108+Math.floor(n/cols)*(rh+8),a=rpScore(r,z.st,id),q=S.slice(0,i+1).reduce((o,e)=>{const v=rpScore(r,e.st,id);o.h+=v.h;o.n+=v.n;return o;},{h:0,n:0});
+    c.strokeStyle='#e2dbcc';c.lineWidth=2;round(x,yy,cw2,rh,14);c.stroke();
+    c.textAlign='left';c.fillStyle='#59616e';F(two?18:22,700);c.fillText(rpFit(c,shooter(id).name,cw2-28),x+14,yy+(two?26:32));
+    c.fillStyle='#12161d';F(two?28:40,900);c.fillText(going?'–':a.h+'/'+a.n,x+14,yy+(two?58:76));
+    c.fillStyle='#59616e';F(two?16:20,600);if(two){c.textAlign='right';c.fillText(q.h+'/'+q.n,x+cw2-14,yy+56);}else c.fillText(q.h+'/'+q.n+' so far',x+14,yy+106);
+  });
+  const t0=S[0].from,t1=Math.max(S[S.length-1].to,t0+1),px=t=>28+(RP_W-56)*(t-t0)/(t1-t0),ty=RP_H-22;
+  c.fillStyle='#e2dbcc';c.fillRect(28,ty,RP_W-56,8);c.fillStyle='#e8621d';S.forEach(e=>c.fillRect(px(e.from),ty,Math.max(5,px(e.to)-px(e.from)),8));
+  c.beginPath();c.arc(px(+document.getElementById('rp-t').value),ty+4,11,0,7);c.fillStyle='#12161d';c.fill();
+}
+function rpCanvas(){const v=document.createElement('canvas');v.width=RP_W;v.height=RP_H;return v;}
+function rpSettled(me,ms){return new Promise(ok=>{let t=setTimeout(ok,ms);me.map.once('idle',()=>{clearTimeout(t);ok();});me.map.triggerRepaint();});}
+function rpName(me,x){return 'clayscore-replay-'+(gkey(me.r.ground).replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'round')+'-'+me.r.date+'.'+x;}
+function rpPicture(){
+  const me=rp; if(!me||!me.ready)return; const v=rpCanvas(),c=v.getContext('2d');
+  me.map.once('render',()=>{rpFrame(me,c);v.toBlob(b=>{if(b)rpReady(me,b,rpName(me,'png'));},'image/png');});me.map.triggerRepaint();
+}
+async function rpRecord(){
+  const me=rp,kind=rpKind(); if(!me||me.rec||!kind)return;
+  rpOut('<h3>Making the video</h3><p>Keep this screen open.'+(me.three?' You can drag to look around while it records.':'')+'</p><div class="rp-bar"><i id="rp-bar"></i></div><button class="btn ghost" onclick="rpCancel()">Cancel</button>');
+  rpGo(0);const n=me.S.length,all=n*RP_DWELL+(n-1)*RP_MOVE;
+  const v=rpCanvas(),c=v.getContext('2d',{alpha:false}),R=me.rec={parts:[]};
+  me.pace=Math.min(1,RP_LONG/all);
+  await new Promise(k=>setTimeout(k,me.three&&!me.still?1000:50));await rpSettled(me,6000);
+  if(rp!==me||me.rec!==R)return;
+  R.draw=()=>rpFrame(me,c);me.map.on('render',R.draw);rpFrame(me,c);
+  R.stream=v.captureStream(30);
+  const m=R.m=new MediaRecorder(R.stream,{mimeType:kind,videoBitsPerSecond:3500000});
+  m.ondataavailable=e=>{if(e.data&&e.data.size)R.parts.push(e.data);};
+  m.onerror=()=>rpFail(me,'The phone stopped the recording.');
+  m.onstop=()=>{if(me.rec!==R||rp!==me)return;const t=kind.split(';')[0],b=new Blob(R.parts,{type:t});rpHalt(me);
+    if(!b.size){rpFail(me,'Nothing was recorded.');return;}rpReady(me,b,rpName(me,/mp4/.test(t)?'mp4':'webm'));};
+  m.start(1000);
+  me.u=0;me.dwell=0;me.dragT=null;me.play=true;rpRun();
+  R.poll=setInterval(()=>{
+    if(document.hidden){rpFail(me,'The screen was switched off or another app was opened.');return;}
+    const f=(Math.floor(me.u)*(RP_DWELL+RP_MOVE)+(me.u%1?RP_DWELL+me.u%1*RP_MOVE:(me.dwell||0)*RP_DWELL))/all,e=document.getElementById('rp-bar');if(e)e.style.width=Math.min(100,f*100)+'%';
+    if(me.map)me.map.triggerRepaint();                          // the flat map stands still, but its frames are still needed
+    if(!me.play&&!R.end)R.end=setTimeout(()=>{if(m.state!=='inactive')m.stop();},700);
+  },50);
+}
+function rpHalt(me){
+  const R=me.rec; if(!R)return; me.rec=null;me.play=false;me.pace=1;clearInterval(R.poll);clearTimeout(R.end);
+  if(R.draw)me.map.off('render',R.draw);
+  try{if(R.m&&R.m.state!=='inactive')R.m.stop();}catch(e){}
+  if(R.stream)R.stream.getTracks().forEach(t=>t.stop());
+}
+function rpCancel(){if(rp)rpHalt(rp);rpOut('');rpDraw();}
+function rpFail(me,why){rpHalt(me);if(rp!==me)return;rpOut('<h3>The video wasn’t finished</h3><p>'+esc(why)+'</p><button class="btn clay" onclick="rpShare()">Try again</button><button class="btn ghost" onclick="rpOut(\'\')">Close</button>');rpDraw();}
+// sharing needs a fresh tap, so the finished file waits behind a button
+function rpReady(me,blob,name){
+  if(rp!==me)return; if(me.file)URL.revokeObjectURL(me.file.url);
+  const file=new File([blob],name,{type:blob.type}),can=!!(navigator.canShare&&navigator.canShare({files:[file]})),vid=/^video/.test(blob.type);
+  me.file={file:file,url:URL.createObjectURL(blob)};
+  rpOut(`<h3>${vid?'Video':'Picture'} ready</h3>${vid?`<video src="${me.file.url}" controls playsinline muted style="display:block;height:min(38vh,340px);margin:10px auto;border-radius:10px;background:#12161d"></video>`:`<img src="${me.file.url}" alt="The replay picture" style="display:block;height:min(38vh,340px);margin:10px auto;border-radius:10px">`}
+    <p style="text-align:center">${(blob.size/1048576).toFixed(1)} MB</p>${can?'<button class="btn clay" onclick="rpSend()">Share</button>':''}
+    <button class="btn ${can?'ghost':'clay'}" onclick="rpKeep()">Save to this device</button><button class="btn ghost" onclick="rpOut('')">Close</button>`);
+  rpDraw();
+}
+function rpSend(){const f=rp&&rp.file;if(f)navigator.share({files:[f.file]}).catch(e=>{if(e&&e.name!=='AbortError')rpKeep();});}
+function rpKeep(){const f=rp&&rp.file;if(!f)return;const a=document.createElement('a');a.href=f.url;a.download=f.file.name;document.body.appendChild(a);a.click();a.remove();}
 
 /* =============================================================================
    REPORT
