@@ -257,7 +257,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v54';
+var APP_VERSION='v55';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -1437,7 +1437,7 @@ function vHome(){
     <p class="muted" style="margin-bottom:16px">Score a round in seconds. Add the detail later, only if you want to.</p>
     <input class="field" id="firstname" placeholder="Your name" style="margin-bottom:10px">
     <button class="btn clay" style="margin-bottom:8px" onclick="firstRun()">Get started</button>
-    <button class="btn ghost" onclick="liveJoinSheet()">Join a live round</button>
+    <button class="btn ghost" onclick="scanSheet()">Scan to join a live round</button>
     <div class="divider"></div>
     <button class="btn ghost sm" style="width:100%;margin-bottom:6px" onclick="document.getElementById('importer').click()">Import a Clayscore backup</button>
     <button class="btn ghost sm" style="width:100%" onclick="pasteBackupSheet()">Paste one instead</button>
@@ -1474,8 +1474,8 @@ function vHome(){
   </div>`;
 
   if(!db.live)out+=`<button class="btn clay" onclick="go('setup')">Start a round</button>
-    <button class="btn ghost" onclick="liveJoinSheet()">Join a live round</button>
-    <button class="btn ghost" onclick="importSheet()">Add a round from a squad code</button>`;
+    <button class="btn ghost" onclick="scanSheet()">Scan a QR code</button>
+    <p class="tiny" style="text-align:center">Join a friend’s live round, or add a finished one.</p>`;
 
   if(tr.length)out+=`<div class="card">
     <h2 class="stencil">Cabinet</h2>
@@ -1534,8 +1534,8 @@ function roundSheet(id){
     <p class="tiny" style="margin-bottom:10px">Each stand on a map, flat or in 3D. Needs a signal.</p>`:''}
     <button class="btn clay" style="margin-bottom:8px" onclick="closeSheet();shareRound('${id}')">Share a score card</button>
     <p class="tiny" style="margin-bottom:10px">An image for the group chat.</p>
-    <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareSquad('${id}')">Send to the squad</button>
-    <p class="tiny" style="margin-bottom:10px">A code the others paste into Clayscore so the round joins their stats too. No account or signal needed.</p>
+    <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareSquad('${id}')">Show QR code</button>
+    <p class="tiny" style="margin-bottom:10px">Others scan it in Clayscore and the round joins their stats too. No account or signal needed.</p>
     <button class="btn ghost" onclick="closeSheet()">Close</button>`);
 }
 // Saves as you type without redrawing, so the keyboard keeps its place.
@@ -2987,7 +2987,7 @@ function trophyPopup(list,roundId,un){
     ${list.length>4?`<div class="tiny">+${list.length-4} more in Stats</div>`:''}
     </div>
     <button class="btn clay" style="margin-bottom:8px" onclick="closeSheet();shareRound('${roundId}')">Share this round</button>
-    <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareSquad('${roundId}')">Send to the squad</button>
+    <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareSquad('${roundId}')">Show QR code</button>
     ${un?`<button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();startEnrich('${roundId}')">Tag ${un} miss${un>1?'es':''}</button>`:''}
     <button class="btn ghost" onclick="closeSheet()">Done</button>`);
 }
@@ -2995,7 +2995,7 @@ function enrichPrompt(roundId,un){
   sheet(`<h3>Round saved</h3>
     <p class="muted" style="margin:8px 0 16px">You had ${un} miss${un>1?'es':''} without a reason. Tagging them now is what makes the coaching useful later — it takes about a minute. Entirely optional.</p>
     <button class="btn clay" style="margin-bottom:8px" onclick="closeSheet();startEnrich('${roundId}')">Tag them now</button>
-    <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareSquad('${roundId}')">Send to the squad</button>
+    <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareSquad('${roundId}')">Show QR code</button>
     <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareRound('${roundId}')">Just share it</button>
     <button class="btn ghost" onclick="closeSheet()">Later</button>`);
 }
@@ -4124,6 +4124,7 @@ function vSettings(){
 
   <div class="card"><h2 class="stencil">Squad sharing</h2>
     <p class="muted" style="margin-bottom:10px">Rounds travel between phones as a short text code — send it in the squad chat and everyone's stats stay in step. No accounts, no server, and it works with no signal at the ground.</p>
+    <button class="btn ghost" style="margin-bottom:8px" onclick="scanSheet()">Scan a QR code</button>
     <button class="btn ghost" onclick="importSheet()">Paste a squad code</button>
     <p class="tiny" style="margin-top:8px">A round already in your history is skipped rather than merged, so pasting the same code twice cannot double up your scores.</p>
   </div>
@@ -4698,7 +4699,7 @@ function mergeShared(text){
     inRound:!!(s&&ids.includes(s.id))};
 }
 
-function shareSquad(roundId){
+function shareSquadText(roundId){
   const r=db.rounds.find(x=>x.id===roundId)||db.live;
   if(!r)return;
   const code=encodeRound(r);
@@ -4731,6 +4732,88 @@ function copyCode(){
     catch(e){notice('Copy it by hand','Select the text in the box and copy it manually.');}
   }
 }
+/* ---------- QR codes ----------
+   A finished round fits in one code, squeezed small, so passing it across needs
+   no signal and no relay. The code is also a link, so a phone camera can open it. */
+async function qrReady(){if(!window.qrcode){try{await loadScript('lib/qrcode.js');}catch(e){}}return !!window.qrcode;}
+async function roundUrl(r){
+  const u=new TextEncoder().encode(encodeRound(r)),z=!!window.CompressionStream;
+  return location.origin+location.pathname+'#add='+(z?'z':'p')+b64(z?await pipeBytes(u,new CompressionStream('gzip')):u);
+}
+async function roundFromUrl(t){
+  const m=/add=([zp])([\w-]+)/.exec(t); let u=unb64(m[2]);
+  if(m[1]==='z')u=await pipeBytes(u,new DecompressionStream('gzip'));
+  return new TextDecoder().decode(u);
+}
+async function shareSquad(roundId){
+  const r=db.rounds.find(x=>x.id===roundId)||db.live; if(!r)return;
+  let q=''; const u=await roundUrl(r).catch(()=>null);
+  if(u&&await qrReady()){try{q=liveQr(u,true);}catch(e){}}         // throws if the round is too big for a code
+  if(!q){shareSquadText(r.id);return;}
+  sheet(`<h3>Share this round</h3>
+    <p class="muted" style="margin:6px 0 12px">On their phone: open Clayscore and tap Scan a QR code. The round joins their history, with no signal needed.</p>
+    ${q}
+    <button class="btn ghost" style="margin-bottom:8px" onclick="shareSquadText('${r.id}')">Send as a message instead</button>
+    <button class="btn" onclick="closeSheet()">Done</button>`);
+}
+/* One scanner for everything: a live round to join, or a finished one to add. */
+var scan=null;
+function scanStop(){const m=scan;scan=null;if(m){clearTimeout(m.t);if(m.s)m.s.getTracks().forEach(t=>t.stop());}}
+async function scanSheet(){
+  scanStop();const me=scan={};
+  sheet(`<h3>Scan a QR code</h3>
+    <p class="muted" id="scanmsg" style="margin:6px 0 12px" aria-live="polite">Point at the code on your friend’s phone, to join their live round or add a finished one.</p>
+    <div style="position:relative;aspect-ratio:1;background:#12161d;border-radius:12px;overflow:hidden;margin-bottom:12px"><video id="scanvid" playsinline muted style="width:100%;height:100%;object-fit:cover;display:block"></video>
+      <div style="position:absolute;inset:12%;border:3px solid rgba(255,255,255,.85);border-radius:18px;pointer-events:none"></div></div>
+    <button class="btn ghost" style="margin-bottom:8px" onclick="scanStop();pasteSheet()">Paste a link or code instead</button>
+    <button class="btn ghost" onclick="scanStop();closeSheet()">Cancel</button>`);
+  const bad=t=>{const e=document.getElementById('scanmsg');if(scan===me&&e)e.textContent=t;};
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){bad('This browser won’t let the app use the camera. Paste the link instead.');return;}
+  let det=null;
+  try{if(window.BarcodeDetector&&(await BarcodeDetector.getSupportedFormats()).includes('qr_code'))det=new BarcodeDetector({formats:['qr_code']});}catch(e){}
+  if(!det&&!window.jsQR){try{await loadScript('lib/jsQR.js');}catch(e){bad('The scanner couldn’t load. Try again with a signal, or paste the link.');return;}}
+  let st; try{st=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',width:{ideal:1280},height:{ideal:1280}}});}
+  catch(e){bad(e&&e.name==='NotAllowedError'?'The camera is blocked for this app. Allow it in your browser or phone settings, or paste the link instead.':'The camera couldn’t start. Close other apps using it, or paste the link instead.');return;}
+  const v=document.getElementById('scanvid');
+  if(scan!==me||!v){st.getTracks().forEach(t=>t.stop());return;}
+  me.s=st;v.srcObject=st;v.play().catch(()=>{});
+  const c=document.createElement('canvas'),x=c.getContext('2d',{willReadFrequently:true});
+  const look=async()=>{
+    if(scan!==me)return; if(!v.isConnected||document.getElementById('ov').classList.contains('hide')){scanStop();return;}
+    let t='';
+    if(v.videoWidth){
+      const n=Math.min(v.videoWidth,v.videoHeight),z=Math.min(n,900);c.width=c.height=z;
+      x.drawImage(v,(v.videoWidth-n)/2,(v.videoHeight-n)/2,n,n,0,0,z,z);
+      try{if(det){const a=await det.detect(c);t=a[0]?a[0].rawValue:'';}
+        else{const q=jsQR(x.getImageData(0,0,z,z).data,z,z,{inversionAttempts:'dontInvert'});t=q?q.data:'';}}catch(e){if(det&&!window.jsQR){det=null;await loadScript('lib/jsQR.js').catch(()=>{});}}
+    }
+    if(scan!==me)return;
+    if(t){if(scanKnown(t)){scanStop();if(navigator.vibrate)navigator.vibrate(60);scanGot(t);return;}bad('That isn’t a Clayscore code. Ask your friend to tap Show QR code.');}
+    me.t=setTimeout(look,120);
+  };
+  look();
+}
+function scanKnown(t){return /live=[\w-]{22}(?![\w-])/.test(t)||/add=[zp][\w-]{20,}/.test(t)||/CLAY\d\|/.test(t);}
+async function scanGot(t){
+  if(/live=[\w-]{22}(?![\w-])/.test(t)){closeSheet();liveJoin(t);return;}
+  let code=t;
+  if(/add=[zp]/.test(t)){try{code=await roundFromUrl(t);}catch(e){notice('Could not read that round','Ask your friend to show the code again.');return;}}
+  if(!me()){notice('Add your name first','Type your name and tap Get started, then scan the code again.');return;}
+  const d=decodeRound(code); if(d.error){notice('Could not add that round',d.error);return;}
+  scanGot.code=code;
+  confirmSheet('Add this round',(d.round.ground||'Round')+' on '+d.round.date+', with '+d.names.join(', ')+'.','Add round',()=>doImportCode(scanGot.code));
+}
+function pasteSheet(){
+  sheet(`<h3>Paste a link or code</h3>
+    <p class="muted" style="margin:6px 0 10px">Paste the whole message from your squad chat. It works for live and finished rounds.</p>
+    <textarea class="field" id="pastebox" rows="4" aria-label="Link or code" style="margin-bottom:10px"></textarea>
+    <button class="btn clay" style="margin-bottom:8px" onclick="pasteGo()">Continue</button>
+    <button class="btn ghost" onclick="closeSheet()">Cancel</button>`);
+}
+function pasteGo(){
+  const t=document.getElementById('pastebox').value;
+  if(scanKnown(t))scanGot(t);else notice('That doesn’t look like a Clayscore round','Copy the whole message and try again.');
+}
 function importSheet(){
   sheet(`<h3>Paste a squad code</h3>
     <p class="muted" style="margin:8px 0 10px">Paste the whole message from your squad chat — Clayscore will find the code inside it.</p>
@@ -4738,9 +4821,9 @@ function importSheet(){
     <button class="btn clay" style="margin:10px 0 8px" onclick="doImportCode()">Add round</button>
     <button class="btn ghost" onclick="closeSheet()">Cancel</button>`);
 }
-function doImportCode(){
+function doImportCode(code){
   const el=document.getElementById('impcode');
-  const res=mergeShared(el?el.value:'');
+  const res=mergeShared(code||(el?el.value:''));
   closeSheet();
   if(res.error){notice('Could not add that round',res.error);render();return;}
   render();
@@ -5039,21 +5122,21 @@ function liveShare(){
     liveSet(r,'p',livePen());saveRound(r);liveOpen();render();liveInvite();
   });
 }
-function liveQr(text){
+function liveQr(text,big){
   if(!window.qrcode)return '';
-  const q=qrcode(0,'M');q.addData(text);q.make();const n=q.getModuleCount();let d='';
+  const q=qrcode(0,text.length>900?'L':'M');q.addData(text);q.make();const n=q.getModuleCount();let d='';
   for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(q.isDark(y,x))d+=`M${x+4} ${y+4}h1v1h-1z`;
-  return `<svg viewBox="0 0 ${n+8} ${n+8}" role="img" aria-label="QR code to join this round" style="display:block;width:min(240px,70%);margin:0 auto 14px;background:#fff;border-radius:10px"><path d="${d}" fill="#000"/></svg>`;
+  return `<svg viewBox="0 0 ${n+8} ${n+8}" role="img" aria-label="QR code for this round" shape-rendering="crispEdges" style="display:block;width:min(${big?'340px,100%':'240px,70%'});margin:0 auto 14px;background:#fff;border-radius:10px"><path d="${d}" fill="#000"/></svg>`;
 }
 function loadScript(src){
   return new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>{s.remove();no(new Error('load'));};document.head.appendChild(s);});
 }
 async function liveInvite(){
   const r=db.live; if(!r||!r.sync)return;
-  if(!window.qrcode){try{await loadScript('lib/qrcode.js');}catch(e){}}
+  await qrReady();
   if(db.live!==r||!r.sync)return;
   sheet(`<h3>Invite the squad</h3>
-    <p class="muted" style="margin:6px 0 12px">They point their camera at this, or open the link you send. Anyone with it can see and change the scores.</p>
+    <p class="muted" style="margin:6px 0 12px">They open Clayscore and tap Scan a QR code, or use their phone’s camera. Anyone with this code can see and change the scores.</p>
     ${liveQr(liveUrl(r.sync.k))}
     <button class="btn clay" style="margin-bottom:8px" onclick="liveSendLink()">Send the link</button>
     ${r.sync.role==='score'&&r.sync.host?`<button class="btn ghost" style="margin-bottom:8px;color:var(--miss)" onclick="closeSheet();confirmSheet('Stop sharing','The others will stop seeing this round. It carries on as normal on this phone.','Stop sharing',liveStop)">Stop sharing</button>`:''}
@@ -5098,13 +5181,6 @@ function liveTake(){
     const r=db.live; if(!r||!r.sync)return;
     r.sync.role='score';liveSet(r,'p',livePen());advance(r);saveRound(r);if(live)live.vers++;liveSoon(50);render();
   });
-}
-function liveJoinSheet(){
-  sheet(`<h3>Join a live round</h3>
-    <p class="muted" style="margin:6px 0 10px">Point your phone’s camera at the scorer’s code, or paste the link they sent.</p>
-    <textarea class="field" id="livelink" rows="3" placeholder="https://…#live=…" aria-label="Live round link" style="margin-bottom:10px"></textarea>
-    <button class="btn clay" style="margin-bottom:8px" onclick="liveJoin(document.getElementById('livelink').value)">Join</button>
-    <button class="btn ghost" onclick="closeSheet()">Cancel</button>`);
 }
 function liveJoin(text){
   const m=/live=([\w-]{22})(?![\w-])/.exec(text||'');
@@ -5178,7 +5254,7 @@ function liveInner(r){
   return `<div style="border-top:1px solid var(--rule);margin-top:8px;padding-top:8px;display:flex;align-items:center;gap:8px">
     <span style="width:10px;height:10px;border-radius:50%;background:var(--${on?'hit':'faint'})"></span>
     <b style="flex:1;font-size:13px" aria-live="polite">${esc(liveState())}${on?'':'<span class="tiny" style="display:block">Scores are kept here and sent when it reconnects.</span>'}</b>
-    <button class="chip" style="padding:10px 14px" onclick="liveInvite()">Invite</button></div>`;
+    <button class="chip" style="padding:10px 14px" onclick="liveInvite()">Show QR code</button></div>`;
 }
 function livePanel(r){return '<div id="livebar">'+liveInner(r)+'</div>';}
 function liveBar(){const el=document.getElementById('livebar'),r=db.live;if(el&&r)el.innerHTML=liveInner(r);}
@@ -5206,6 +5282,7 @@ function vWatch(r){
     ${renderScoreboard(r,over?{title:'Final standings',final:true}:{})}`;
 }
 function liveHash(){
+  if(/^#add=/.test(location.hash)){const h=location.hash;history.replaceState(null,'',location.pathname+location.search);scanGot(h);return;}
   if(!/^#live=/.test(location.hash))return;
   const h=location.hash;history.replaceState(null,'',location.pathname+location.search);liveJoin(h);
 }
