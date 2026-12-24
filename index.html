@@ -239,6 +239,7 @@ function blank(){return{
   ssPick:null,
   goals:[],
   groundLocations:{},       // ground key -> {lat,lon} so a re-visit needs no GPS prompt
+  groundPlaces:{},          // ground key -> {lat,lon} confirmed by the shooter, measured from in STAND LOG
   autoBackup:true,
   standLog:true,            // time and place of each stand, see STAND LOG
   lastBackupDay:null,
@@ -891,12 +892,21 @@ function deviceCoords(){
   });
 }
 /* ---------- stand log ----------
-   Kept so a day can be replayed on a map later: when each stand was shot and
-   where it is, as st.log = {from,to,lat,lon,acc}. Location is read once as a
-   stand starts and then left alone - there is no tracking between stands. A poor
-   or failed reading is tried again on a later target, three times at most.
-   It never holds up scoring and is not part of a squad code. */
-var LOG_GOOD=25, LOG_TRIES=3, LOG_GAP=30000;
+   Kept so a day can be replayed on a map later: when each stand was shot, where
+   it is, how high, and the weather, as
+     st.log = {from,to, lat,lon,acc, alt, elev, wx}
+   alt is the phone's own height reading, elev is from map data and is steadier.
+   Location is read once as a stand starts and then left alone - no tracking in
+   between. A poor or failed reading is tried again on a later target, three times
+   at most. It never holds up scoring and is not part of a squad code.
+
+   STAYING AT THE GROUND. A round can be scored or finished off at home, and that
+   must not put a stand in someone's kitchen. A reading over a mile from the ground
+   is refused, and the times marked since the last break go with it. The ground is
+   where this round's first stand was, or where earlier rounds there were confirmed.
+   On a first visit there is nothing to measure from, so the finish screen asks. */
+var LOG_GOOD=25, LOG_OK=150, LOG_TRIES=3, LOG_GAP=30000, LOG_MILE=1609;
+var LOG_BREAK=45*60000, LOG_AWAY=10*60000;
 async function placeState(){
   try{return (await navigator.permissions.query({name:'geolocation'})).state;}catch(e){return 'unknown';}
 }
@@ -905,46 +915,162 @@ async function placeAsk(){
   if(!db.standLog||!navigator.geolocation||await placeState()!=='prompt')return;
   navigator.geolocation.getCurrentPosition(()=>{},()=>{},{timeout:15000,maximumAge:600000});
 }
+function metres(a,b){
+  const k=Math.PI/180,x=(b.lon-a.lon)*k*Math.cos((a.lat+b.lat)/2*k),y=(b.lat-a.lat)*k;
+  return Math.hypot(x,y)*6371000;
+}
+function hasPlace(st){return !!(st.log&&st.log.lat!=null);}
+function roundPlace(r){const s=r.stands.filter(x=>hasPlace(x)&&x.log.acc<=LOG_OK).sort((a,b)=>a.log.from-b.log.from)[0];return s?{lat:s.log.lat,lon:s.log.lon}:null;}
+function groundPlace(r){return db.groundPlaces[gkey(r.ground)]||null;}
+function tooFar(r,p){
+  const g=groundPlace(r)||roundPlace(r);
+  return !!g&&metres(g,p)>LOG_MILE+(p.acc||0);
+}
 function logStand(r,slotId){
   if(!db.standLog)return;
-  const i=r.stands.findIndex(s=>s.slots.some(q=>q.id===slotId)),st=r.stands[i];
+  const st=r.stands.find(s=>s.slots.some(q=>q.id===slotId));
   if(!st||(isSkeet(r)&&!st.station))return;              // the option target has no station of its own
-  const now=Date.now(),g=st.log=st.log||{from:now};
+  const now=Date.now(),t=logTry[r.id]=logTry[r.id]||{};
+  if(r.away&&now-r.away<LOG_AWAY)return;
+  /* A spell starts with the first target, and again after a long gap. What was
+     logged before it is remembered, so a spell at home can be taken back out. */
+  let check=false;
+  if(!r.spell||r.away||now-r.spell.last>LOG_BREAK){
+    r.spell={at:now,to:{}};
+    r.stands.forEach(s=>{if(s.log)r.spell.to[s.id]=s.log.to;});
+    delete r.away;check=true;t.check=true;
+  }
+  r.spell.last=now;
+  const g=st.log=st.log||{from:now};
   g.to=now;
   /* Stations a few yards apart are closer than a phone can tell, so those
      disciplines get one reading for the whole layout. */
   const walk=(r.discipline||'sporting')==='sporting'||isSuperSporting(r);
-  const have=x=>x.log&&x.log.acc<=LOG_GOOD;
-  if(walk?have(st):r.stands.some(have))return;
-  logPlace(r,st);
+  const have=x=>hasPlace(x)&&x.log.acc<=LOG_GOOD;
+  if(!t.check&&(walk?have(st):r.stands.some(have)))return;
+  logPlace(r,st,check);
 }
 var logTry={};
-async function logPlace(r,st){
+async function logPlace(r,st,fresh){
   const t=logTry[st.id]||(logTry[st.id]={n:0,at:0,busy:false}),now=Date.now();
+  if(fresh){t.n=0;t.at=0;}
   if(!navigator.geolocation||t.busy||t.n>=LOG_TRIES||now-t.at<LOG_GAP)return;
   t.busy=true;t.at=now;t.n++;
   const state=await placeState();
   if(state==='denied'||state==='prompt'){t.busy=false;return;}
-  navigator.geolocation.getCurrentPosition(p=>{
-    t.busy=false;
-    const c=p.coords,g=st.log; if(!db.standLog||!g||(g.acc!=null&&g.acc<=c.accuracy))return;
-    g.lat=+c.latitude.toFixed(5);g.lon=+c.longitude.toFixed(5);g.acc=Math.round(c.accuracy);
+  navigator.geolocation.getCurrentPosition(p=>{t.busy=false;logGot(r,st,p.coords);},()=>{t.busy=false;},
+    {enableHighAccuracy:true,timeout:20000,maximumAge:0});
+}
+function logGot(r,st,c){
+  if(!db.standLog||r.away)return;
+  const p={lat:+c.latitude.toFixed(5),lon:+c.longitude.toFixed(5),acc:Math.round(c.accuracy)};
+  if(tooFar(r,p)){logAway(r);return;}
+  if(logTry[r.id])delete logTry[r.id].check;
+  const g=st.log; if(!g||(g.acc!=null&&g.acc<=p.acc))return;
+  Object.assign(g,p);
+  if(c.altitude!=null&&isFinite(c.altitude)){g.alt=Math.round(c.altitude);if(c.altitudeAccuracy!=null)g.altAcc=Math.round(c.altitudeAccuracy);}
+  save();
+  if(p.acc<=LOG_OK)logWeather(r,st);
+}
+// this spell was not at the ground: put the log back to how it was before it
+function logAway(r){
+  const was=(r.spell&&r.spell.to)||{},from=r.spell?r.spell.at:Infinity;
+  r.stands.forEach(s=>{
+    if(!s.log||!(s.log.to>=from))return;
+    if(was[s.id])s.log.to=was[s.id]; else delete s.log;
+  });
+  r.away=Date.now();save();
+}
+/* Weather and map height for a stand. Live if there is signal; otherwise filled in
+   afterwards from the hour the stand was shot. */
+var WX_FIELDS='temperature_2m,precipitation,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m';
+function wxFrom(c,i,at){
+  const v=k=>i==null?c[k]:(c[k]||[])[i];
+  if(v('temperature_2m')==null&&v('wind_speed_10m')==null)return null;
+  return {at:at,temp:v('temperature_2m'),wind:v('wind_speed_10m'),gust:v('wind_gusts_10m'),dir:v('wind_direction_10m'),
+    cloud:v('cloud_cover'),precip:v('precipitation'),windBand:windBand(v('wind_speed_10m')),lightBand:lightBand(v('cloud_cover'))};
+}
+async function logWeather(r,st){
+  const g=st.log; if(!g||g.lat==null||g.wx)return true;
+  const age=Date.now()-g.from,days=Math.ceil(age/864e5)+1,late=age>30*60000;
+  if(days>90)return true;                                 // too old for the service to answer
+  try{
+    const res=await fetch('https://api.open-meteo.com/v1/forecast?latitude='+g.lat.toFixed(4)+'&longitude='+g.lon.toFixed(4)+
+      (late?'&hourly='+WX_FIELDS+'&past_days='+days+'&forecast_days=1':'&current='+WX_FIELDS)+
+      '&wind_speed_unit=mph&temperature_unit=celsius&timeformat=unixtime');
+    if(!res.ok)return false;
+    const j=await res.json(); let wx=null;
+    if(late){
+      const T=(j.hourly&&j.hourly.time)||[]; let b=-1;
+      T.forEach((t,i)=>{if(b<0||Math.abs(t*1000-g.from)<Math.abs(T[b]*1000-g.from))b=i;});
+      if(b>=0&&Math.abs(T[b]*1000-g.from)<=36e5)wx=wxFrom(j.hourly,b,T[b]*1000);
+    }else if(j.current)wx=wxFrom(j.current,null,Date.now());
+    if(g.lat==null||st.log!==g)return true;               // taken back out while waiting
+    if(typeof j.elevation==='number')g.elev=Math.round(j.elevation);
+    if(wx){g.wx=wx;
+      // the round has no weather of its own yet: use the first stand's
+      if(!r.conditions)r.conditions={readings:[]};
+      if(!r.conditions.readings.length)r.conditions.readings.push(Object.assign({note:'First stand'},wx));}
     save();
-  },()=>{t.busy=false;},{enableHighAccuracy:true,timeout:20000,maximumAge:0});
+    return true;
+  }catch(e){return false;}
+}
+var logFilling=false;
+async function logFill(){
+  if(logFilling||!db.standLog||navigator.onLine===false)return;
+  logFilling=true; let n=0;
+  try{
+    for(const r of db.rounds.concat(db.live||[]).reverse())for(const st of r.stands){
+      if(!hasPlace(st)||st.log.wx||Date.now()-st.log.from>89*864e5)continue;
+      if(n++>=20||!await logWeather(r,st))return;
+    }
+  }finally{logFilling=false;}
+}
+window.addEventListener('online',()=>logFill());
+
+/* First visit: nothing to check the places against, so ask once. */
+function placeQ(r){return '<div id="placeq">'+placeInner(r)+'</div>';}
+function placeInner(r){
+  if(r.placed)return `<p class="muted" style="margin:0 0 14px">${r.placed==='yes'?'Places saved.':'Places and weather removed. Scores are kept.'}</p>`;
+  if(!roundPlace(r)||groundPlace(r))return '';
+  return `<div style="border:1px solid var(--rule);border-radius:12px;padding:12px;margin:0 0 14px;text-align:left">
+    <p style="font-size:14px;font-weight:800;margin-bottom:4px">Did you score this at ${esc(r.ground||'the ground')}?</p>
+    <p class="muted" style="margin-bottom:10px">Its location isn’t known yet, so the app can’t tell the ground from home.</p>
+    <div class="row"><button class="btn ghost sm" style="flex:1" onclick="placeSay(true)">Yes, there</button>
+    <button class="btn ghost sm" style="flex:1" onclick="placeSay(false)">No, elsewhere</button></div></div>`;
+}
+function placeSay(yes){
+  const r=db.live; if(!r)return; const k=gkey(r.ground);
+  if(yes){if(k)db.groundPlaces[k]=roundPlace(r);r.placed='yes';}
+  else{
+    r.stands.forEach(s=>{delete s.log;});r.away=Date.now();r.placed='no';
+    if(r.conditions)r.conditions.readings=[];              // that was the weather somewhere else
+    if(k)delete db.groundLocations[k];
+  }
+  saveRound(r);
+  document.querySelectorAll('#placeq').forEach(e=>{e.innerHTML=placeInner(r);});
 }
 function logText(st){
   const g=st.log; if(!g)return '';
-  const h=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
-  return h(g.from)+(h(g.to)!==h(g.from)?' to '+h(g.to):'')+(g.lat!=null?' · place saved, within '+g.acc+' m':'');
+  const h=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),w=g.wx,up=g.elev!=null?g.elev:g.alt;
+  return [h(g.from)+(h(g.to)!==h(g.from)?' to '+h(g.to):''),
+    g.lat!=null?'place saved, within '+g.acc+' m':'',up!=null?up+' m up'+(g.elev==null?' by GPS':''):'',
+    w?[w.temp!=null?Math.round(w.temp)+'°C':'',w.wind!=null?w.windBand+' '+Math.round(w.wind)+'mph'+(w.dir!=null?' '+cardinal(w.dir):''):''].filter(Boolean).join(' '):''].filter(Boolean).join(' · ');
 }
-function logPlaces(){return db.rounds.concat(db.live||[]).reduce((a,r)=>a+r.stands.filter(s=>s.log&&s.log.lat!=null).length,0);}
+function logPlaces(){return db.rounds.concat(db.live||[]).reduce((a,r)=>a+r.stands.filter(hasPlace).length,0)+Object.keys(db.groundPlaces).length;}
 function logClear(){
-  db.rounds.concat(db.live||[]).forEach(r=>r.stands.forEach(s=>{if(s.log){delete s.log.lat;delete s.log.lon;delete s.log.acc;}}));
+  db.rounds.concat(db.live||[]).forEach(r=>r.stands.forEach(s=>{if(s.log)['lat','lon','acc','alt','altAcc','elev'].forEach(k=>delete s.log[k]);}));
+  db.groundPlaces={};db.groundLocations={};
   save();render();
 }
 async function fetchConditions(r,note){
   const k=gkey(r.ground);
-  let loc=k?db.groundLocations[k]:null;
+  const sure=groundPlace(r);
+  let loc=sure||(k?db.groundLocations[k]:null);
+  // started away from a ground whose place is known: leave it for the first stand
+  if(sure&&note==='Start of round'&&await placeState()==='granted'){
+    const at=await deviceCoords(); if(at&&metres(sure,at)>LOG_MILE+150)return{error:'away'};
+  }
   if(!loc){
     loc=await deviceCoords();
     if(loc&&k){db.groundLocations[k]=loc;save();}
@@ -2733,6 +2859,7 @@ function finishSheet(){
   sheet(`<h3>Finish round</h3>
     <p class="muted" style="margin:6px 0 14px">${esc(lines)}</p>
     ${assumed?`<p class="muted" style="margin:0 0 14px;color:var(--clay)">Assumed hits, where no call was heard: ${esc(assumed)}.</p>`:''}
+    ${placeQ(r)}
     <button class="btn clay" style="margin-bottom:8px" onclick="closeSheet();finishRound()">Save round</button>
     <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet()">Keep scoring</button>
     <button class="btn ghost" style="color:var(--miss)" onclick="closeSheet();confirmSheet('Discard round','This round will be deleted and cannot be recovered.','Discard',discardRound)">Discard round</button>`);
@@ -2746,14 +2873,16 @@ function vRoundDone(){
       return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--rule)">
         <b style="font-size:14px">${esc(shooter(id).name)}</b><span class="mono" style="font-weight:900">${s.hit}/${s.shot} · ${s.pct}%</span></div>`}).join('')}
     ${ear?earPanel():''}
-    <button class="btn clay" style="margin-top:16px" onclick="finishRound()">Save round</button>
+    <div style="margin-top:16px">${placeQ(r)}</div>
+    <button class="btn clay" onclick="finishRound()">Save round</button>
   </div>
   ${renderScoreboard(r,{title:'Final standings',final:true})}`;
 }
 function finishRound(){
   const r=db.live; r.editMiss=null;
   r.stands.forEach(st=>{delete st.card;cardForget(st.id);});   // photos are only for the round being shot
-  db.rounds.push(r); db.live=null; cardSweep();
+  delete r.spell; delete r.away; delete r.placed;
+  db.rounds.push(r); db.live=null; cardSweep(); logFill();
   countShots(r);
   save(); autoBackup();
   const s=me();
@@ -3946,12 +4075,14 @@ function vSettings(){
 
   <div class="card"><h2 class="stencil">Stand times and places</h2>
     <button class="btn ${db.standLog?'clay':'ghost'}" style="margin-bottom:8px" onclick="db.standLog=!db.standLog;save();render();if(db.standLog)placeAsk()">Record each stand: ${db.standLog?'on':'off'}</button>
-    <p class="tiny">Saves when each stand was shot and where it is, ready for a map replay of the day. Location is read once per stand (up to three times if the first reading is poor), not tracked in between. It stays on this phone and in your backups, and is left out of squad codes. Turn it off before entering an old round at home, or it will save your home as the ground.</p>
-    ${logPlaces()?`<button class="btn ghost" style="margin-top:10px" onclick="confirmSheet('Delete saved places','The location of every stand will be removed. Times and scores are kept.','Delete',logClear)">Delete saved places</button>`:''}
+    <p class="tiny">Saves when each stand was shot, where it is, its height and the weather, ready for a map replay of the day. Location is read once per stand (up to three times if the first reading is poor), not tracked in between.</p>
+    <p class="tiny" style="margin-top:6px">Anything scored more than a mile from the ground is left out, so finishing a round at home does no harm. The first time at a ground, the app asks if you were there.</p>
+    <p class="tiny" style="margin-top:6px">Places stay on this phone and in your backups, and are left out of squad codes. To get weather and height, the stand's position is sent to Open-Meteo, a weather service, without your name or scores.</p>
+    ${logPlaces()?`<button class="btn ghost" style="margin-top:10px" onclick="confirmSheet('Delete saved places','The location and height of every stand and ground will be removed. Times, weather and scores are kept.','Delete',logClear)">Delete saved places</button>`:''}
   </div>
 
   <div class="card"><h2 class="stencil">Your data</h2>
-    <p class="muted" style="margin-bottom:10px">Everything is stored on this device only. Nothing is uploaded anywhere. Clearing your browser data would delete it, so export a backup now and then.</p>
+    <p class="muted" style="margin-bottom:10px">Everything is stored on this device only. Nothing is uploaded, apart from a location sent to the weather service. Clearing your browser data would delete it, so export a backup now and then.</p>
     <button class="btn ${db.autoBackup?'clay':'ghost'}" style="margin-bottom:8px" onclick="db.autoBackup=!db.autoBackup;save();render()">Auto-backup: ${db.autoBackup?'on':'off'}</button>
     <p class="tiny" style="margin-bottom:10px">Saves a backup to your Downloads the first time you finish a round each day — one file per shooting day, not one per round. To be straight with you: a web page is not allowed to overwrite an existing download, and Android gives no way to ask, so this cannot keep a single rolling file. Take a manual export before you ever wipe or reset the phone.${db.lastBackupDay?' Last automatic backup: '+esc(db.lastBackupDay)+'.':''}</p>
     <button class="btn ghost" style="margin-bottom:8px" onclick="exportBackup()">Export backup</button>
@@ -5765,6 +5896,10 @@ function applyGroundName(i,name,merge){
   if(draft&&gkey(draft.ground)===k)draft.ground=name;
   db.comps.forEach(c=>{if(gkey(c.ground)===k)c.ground=name;});
   (db.goals||[]).forEach(g=>{if(g.metric==='ground'&&gkey(g.value)===k)g.value=name;});
+  if(nk!==k&&db.groundPlaces[k]){
+    if(!db.groundPlaces[nk])db.groundPlaces[nk]=db.groundPlaces[k];
+    delete db.groundPlaces[k];
+  }
   if(nk!==k&&db.groundLocations[k]){
     if(!db.groundLocations[nk])db.groundLocations[nk]=db.groundLocations[k];
     delete db.groundLocations[k];
@@ -6072,6 +6207,7 @@ function boot(){
     const s=me(); if(s)db.seenTrophies=trophies(s.id).map(t=>t.t+'|'+t.tier);
     db.trophySet=2;save();
   }
+  setTimeout(logFill,3000);
   if(db.view==='enrich'&&!enr)db.view='home';
   if(db.view==='check'&&!chk)db.view='home';   // a blind check must never resume half-done
   if(db.view==='setup'&&!db.live)draft=null;
