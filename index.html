@@ -213,7 +213,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v51';
+var APP_VERSION='v52';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -240,6 +240,7 @@ function blank(){return{
   goals:[],
   groundLocations:{},       // ground key -> {lat,lon} so a re-visit needs no GPS prompt
   autoBackup:true,
+  standLog:true,            // time and place of each stand, see STAND LOG
   lastBackupDay:null,
   guns:[],                  // armoury
   cartridges:[],
@@ -889,6 +890,58 @@ function deviceCoords(){
       ()=>done(null),{timeout:7000,maximumAge:600000});
   });
 }
+/* ---------- stand log ----------
+   Kept so a day can be replayed on a map later: when each stand was shot and
+   where it is, as st.log = {from,to,lat,lon,acc}. Location is read once as a
+   stand starts and then left alone - there is no tracking between stands. A poor
+   or failed reading is tried again on a later target, three times at most.
+   It never holds up scoring and is not part of a squad code. */
+var LOG_GOOD=25, LOG_TRIES=3, LOG_GAP=30000;
+async function placeState(){
+  try{return (await navigator.permissions.query({name:'geolocation'})).state;}catch(e){return 'unknown';}
+}
+// ask before the first shot, not in the middle of scoring
+async function placeAsk(){
+  if(!db.standLog||!navigator.geolocation||await placeState()!=='prompt')return;
+  navigator.geolocation.getCurrentPosition(()=>{},()=>{},{timeout:15000,maximumAge:600000});
+}
+function logStand(r,slotId){
+  if(!db.standLog)return;
+  const i=r.stands.findIndex(s=>s.slots.some(q=>q.id===slotId)),st=r.stands[i];
+  if(!st||(isSkeet(r)&&!st.station))return;              // the option target has no station of its own
+  const now=Date.now(),g=st.log=st.log||{from:now};
+  g.to=now;
+  /* Stations a few yards apart are closer than a phone can tell, so those
+     disciplines get one reading for the whole layout. */
+  const walk=(r.discipline||'sporting')==='sporting'||isSuperSporting(r);
+  const have=x=>x.log&&x.log.acc<=LOG_GOOD;
+  if(walk?have(st):r.stands.some(have))return;
+  logPlace(r,st);
+}
+var logTry={};
+async function logPlace(r,st){
+  const t=logTry[st.id]||(logTry[st.id]={n:0,at:0,busy:false}),now=Date.now();
+  if(!navigator.geolocation||t.busy||t.n>=LOG_TRIES||now-t.at<LOG_GAP)return;
+  t.busy=true;t.at=now;t.n++;
+  const state=await placeState();
+  if(state==='denied'||state==='prompt'){t.busy=false;return;}
+  navigator.geolocation.getCurrentPosition(p=>{
+    t.busy=false;
+    const c=p.coords,g=st.log; if(!db.standLog||!g||(g.acc!=null&&g.acc<=c.accuracy))return;
+    g.lat=+c.latitude.toFixed(5);g.lon=+c.longitude.toFixed(5);g.acc=Math.round(c.accuracy);
+    save();
+  },()=>{t.busy=false;},{enableHighAccuracy:true,timeout:20000,maximumAge:0});
+}
+function logText(st){
+  const g=st.log; if(!g)return '';
+  const h=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  return h(g.from)+(h(g.to)!==h(g.from)?' to '+h(g.to):'')+(g.lat!=null?' · place saved, within '+g.acc+' m':'');
+}
+function logPlaces(){return db.rounds.concat(db.live||[]).reduce((a,r)=>a+r.stands.filter(s=>s.log&&s.log.lat!=null).length,0);}
+function logClear(){
+  db.rounds.concat(db.live||[]).forEach(r=>r.stands.forEach(s=>{if(s.log){delete s.log.lat;delete s.log.lon;delete s.log.acc;}}));
+  save();render();
+}
 async function fetchConditions(r,note){
   const k=gkey(r.ground);
   let loc=k?db.groundLocations[k]:null;
@@ -1296,6 +1349,7 @@ function roundSheet(id){
           <div style="font-size:12px;font-weight:800">${esc(standSize(st))}${standThrow(st)?' · '+esc(standThrow(st).label):st.slots.some(x=>x.thr)?' · Mixed: '+esc([...new Set(st.slots.map(x=>(throwOf(x.thr)||{}).short).filter(Boolean))].join(', ')):''}</div>
           ${birds.length?`<div class="tiny">${esc(birds.join(' · '))}</div>`:''}
           ${st.choke?`<div class="tiny">Choke ${esc(st.choke)}</div>`:''}
+          ${st.log?`<div class="tiny">${esc(logText(st))}</div>`:''}
         </div>
         ${shot?`<div class="mono" style="font-weight:900;font-size:14px">${hit}/${shot}</div>`:'<div class="tiny">—</div>'}
       </div>`}).join('')}
@@ -1589,6 +1643,7 @@ function beginRound(){
   db.live=r;db.view='capture';draft=null;save();render();
   if(drawOpen(r))drawSheet();
   // fire and forget - the round is already fully usable without it
+  placeAsk();
   fetchConditions(r,'Start of round').then(res=>{if(res&&res.reading&&db.live===r)render();});
 }
 
@@ -2207,6 +2262,7 @@ function mark(res){
     r.editMiss=null;
   }
   r.lastAction={sh,slot:slot.id};
+  logStand(r,slot.id);
   advance(r);saveRound(r);render();
 }
 /* ============================================================
@@ -2290,7 +2346,7 @@ function earApply(g){
     cellSet(cell(r,g.sh,id,true),x.r,x.by);g.put[id]=true;last=id;
     if(x.r==='m')r.lastMiss={sh:g.sh,slot:id,stand:r.stands.findIndex(s=>s.slots.some(q=>q.id===id))};
   });
-  if(last)r.lastAction={sh:g.sh,slot:last};
+  if(last){r.lastAction={sh:g.sh,slot:last};logStand(r,last);}
   if(!done(r,r.activeShooter)||last)advance(r);
   saveRound(r);render();
 }
@@ -3886,6 +3942,12 @@ function vSettings(){
     <p class="muted" style="margin-bottom:10px">Builds a full printable stats report. Your phone's print dialog can save it as a PDF.</p>
     <button class="btn ghost" style="margin-bottom:8px" onclick="openReport()">Open report</button>
     <button class="btn ghost" onclick="downloadReport()">Download as a file</button>
+  </div>
+
+  <div class="card"><h2 class="stencil">Stand times and places</h2>
+    <button class="btn ${db.standLog?'clay':'ghost'}" style="margin-bottom:8px" onclick="db.standLog=!db.standLog;save();render();if(db.standLog)placeAsk()">Record each stand: ${db.standLog?'on':'off'}</button>
+    <p class="tiny">Saves when each stand was shot and where it is, ready for a map replay of the day. Location is read once per stand (up to three times if the first reading is poor), not tracked in between. It stays on this phone and in your backups, and is left out of squad codes. Turn it off before entering an old round at home, or it will save your home as the ground.</p>
+    ${logPlaces()?`<button class="btn ghost" style="margin-top:10px" onclick="confirmSheet('Delete saved places','The location of every stand will be removed. Times and scores are kept.','Delete',logClear)">Delete saved places</button>`:''}
   </div>
 
   <div class="card"><h2 class="stencil">Your data</h2>
