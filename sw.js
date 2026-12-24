@@ -1,4 +1,4 @@
-const CACHE_NAME = 'clayscore-v49';
+const CACHE_NAME = 'clayscore-v50';
 // the menu card reader (about 7MB) is filled by the page and kept across releases
 const OCR_CACHE = 'clayscore-ocr-v1';
 // v2 has no CSS/icon/JS framework dependencies - the only external asset is
@@ -16,9 +16,11 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
+      // 'reload' skips the browser's own 10-minute copy, which could otherwise
+      // store the OLD page under the new version and leave it stuck there.
       // cache each asset independently: addAll is all-or-nothing, so one
       // briefly unreachable CDN would silently sink offline support entirely.
-      Promise.all(ASSETS.map((url) => cache.add(url).catch((e) => console.log('SW: skip', url, e))))
+      Promise.all(ASSETS.map((url) => cache.add(url.startsWith('http') ? url : new Request(url, { cache: 'reload' })).catch((e) => console.log('SW: skip', url, e))))
     )
   );
 });
