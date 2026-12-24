@@ -5315,7 +5315,9 @@ async function handText(blob,cut){
   const net=await handLoad(),im=await cardImage(blob);
   let best={text:'',w:0};
   const ways=cut?[[0,false],['all',false],[1,false],[0,true],['all',true]]:[[0,false],[1,false],[2,false],[0,true],[1,true]];
+  const t0=Date.now();
   for(const [nth,flip] of ways){
+    if(best.text&&Date.now()-t0>6000)break;
     const out=[];
     for(const l of cardInk(im,nth,flip)||[]){
       const w=handRead(net,l.ink,l.w);
@@ -5324,10 +5326,12 @@ async function handText(blob,cut){
     }
     const o={text:out.join('\n')};o.w=cardWorth(o.text)-.2*o.text.split(/\s+/).filter(w=>/[a-z]{2}/.test(w)&&!cardWord(w)&&!/^(or|and|on|to|x|in)$/.test(w)).length;
     if(!best.text||o.w>best.w)best=o;
-    if(best.w>=3&&!(cut&&nth===0))break;                // a cropped card is always read both ways
+    if(cardFull(best.text)||(best.w>=3&&!(cut&&nth===0)))break;
   }
   return best.text;
 }
+// nothing left to look for: how thrown, how many, and every bird named
+function cardFull(t){const p=parseCard(t);return !!((p.throwType||p.mixed)&&p.targets&&p.birds.length&&p.birds.every(b=>b.pres));}
 // how much of a stand a reading explains
 function cardWorth(t){
   const p=parseCard(t);
@@ -5337,8 +5341,9 @@ function cardWorth(t){
    more of the stand is used, and either can work without the other. */
 async function cardText(blob,cut,whole){
   const hand=async()=>{
-    const a=await handText(blob,cut); if(!whole)return a;      // box left where the app put it: try the full photo too
-    const b=await handText(whole); return cardWorth(b)>cardWorth(a)?b:a;
+    const a=await handText(whole||blob,!whole&&cut);           // box left where the app put it: start from the full photo
+    if(!whole||cardFull(a))return a;
+    const b=await handText(blob,cut); return cardWorth(b)>cardWorth(a)?b:a;
   };
   const got=await Promise.all([hand().catch(()=>null),ocrText(blob).catch(()=>null)]);
   if(got[0]===null&&got[1]===null)throw new Error('no reader');
