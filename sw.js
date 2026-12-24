@@ -1,4 +1,4 @@
-const CACHE_NAME = 'clayscore-v52';
+const CACHE_NAME = 'clayscore-v53';
 // the menu card and voice readers are filled by the page and kept across releases
 const OCR_CACHE = 'clayscore-ocr-v1';
 // v2 has no CSS/icon/JS framework dependencies - the only external asset is
@@ -9,6 +9,7 @@ const ASSETS = [
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
+  './lib/qrcode.js',
   'https://html2canvas.hertzen.com/dist/html2canvas.min.js'
 ];
 

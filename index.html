@@ -213,7 +213,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v52';
+var APP_VERSION='v53';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -261,12 +261,15 @@ function load(){
     Object.values(r.scores||{}).forEach(cs=>Object.values(cs||{}).forEach(c=>{if(c&&c.whySrc==='v1')c.why=v1Why(c.why);}));
   });
 }
-function saveRound(r){ r.updatedAt=Date.now(); save(); }
+function saveRound(r){ r.updatedAt=Date.now(); liveTouch(r); save(); }
 
 /* Function declarations, not const arrows: these are the helpers tests need to
    reach, and a const at script top level is not a window property. */
 function me(){return db.shooters.find(s=>s.me)||db.shooters[0];}
-function shooter(id){return db.shooters.find(s=>s.id===id)||{name:'Unknown'};}
+function shooter(id){
+  const n=db.live&&db.live.names&&db.live.names[id];      // a live round scored on someone else's phone
+  return db.shooters.find(s=>s.id===id)||{name:n||'Unknown'};
+}
 function gkey(s){return (s||'').trim().toLowerCase();}
 
 /* ---------- round helpers ---------- */
@@ -1349,6 +1352,7 @@ function render(){
   const v={home:vHome,setup:vSetup,capture:vCapture,enrich:vEnrich,analysis:vAnalysis,
     settings:vSettings,check:vCheck,comps:vComps}[db.view]||vHome;
   if(ear&&db.view!=='capture')earStop();
+  liveCheck();
   m.innerHTML=v()+buildTag();
   const nav=document.getElementById('nav');
   const items=[['home','Home','home'],['setup','Shoot','play'],['analysis','Stats','chart'],['comps','Comps','crown'],['settings','Setup','cog']];
@@ -1388,7 +1392,8 @@ function vHome(){
     <h3 style="font-size:20px;font-weight:900;margin-bottom:6px">Welcome to Clayscore</h3>
     <p class="muted" style="margin-bottom:16px">Score a round in seconds. Add the detail later, only if you want to.</p>
     <input class="field" id="firstname" placeholder="Your name" style="margin-bottom:10px">
-    <button class="btn clay" onclick="firstRun()">Get started</button>
+    <button class="btn clay" style="margin-bottom:8px" onclick="firstRun()">Get started</button>
+    <button class="btn ghost" onclick="liveJoinSheet()">Join a live round</button>
     <div class="divider"></div>
     <button class="btn ghost sm" style="width:100%;margin-bottom:6px" onclick="document.getElementById('importer').click()">Import a Clayscore backup</button>
     <button class="btn ghost sm" style="width:100%" onclick="pasteBackupSheet()">Paste one instead</button>
@@ -1406,7 +1411,7 @@ function vHome(){
       <h2 class="stencil">Round in progress</h2>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
         <div><div style="font-size:18px;font-weight:900">${esc(db.live.ground||'Untitled round')}</div>
-        <div class="tiny" style="color:#8b97a6">${st.hit}/${st.shot} so far</div></div>
+        <div class="tiny" style="color:#8b97a6">${watching()?'Following live':st.hit+'/'+st.shot+' so far'}</div></div>
         <button class="btn clay sm" onclick="go('capture')">Resume</button>
       </div></div>`;
   }
@@ -1425,6 +1430,7 @@ function vHome(){
   </div>`;
 
   if(!db.live)out+=`<button class="btn clay" onclick="go('setup')">Start a round</button>
+    <button class="btn ghost" onclick="liveJoinSheet()">Join a live round</button>
     <button class="btn ghost" onclick="importSheet()">Add a round from a squad code</button>`;
 
   if(tr.length)out+=`<div class="card">
@@ -1898,6 +1904,7 @@ function advanceSporting(r){
 }
 function vCapture(){
   const r=db.live; if(!r){db.view='home';return vHome();}
+  if(watching()||liveOver())return vWatch(r);
   const sh=r.activeShooter; const st=r.stands[r.activeStand];
   const remaining=r.shooterIds.filter(id=>!done(r,id));
   const slot=nextSlot(r,sh);
@@ -1997,6 +2004,7 @@ function vCapture(){
       <button class="hm miss" onclick="mark('m')">Miss<small>${esc(tgtLabel)}</small></button>
     </div>
     ${earPanel()}
+    ${livePanel(r)}
     ${missReasonRow(r)}
 
     <div class="row" style="margin-top:12px">
@@ -2712,6 +2720,7 @@ function undo(){
 }
 function pickShooter(id){
   const r=db.live;
+  if(watching()||liveOver())return;
   if(done(r,id)){notice('Finished','That shooter has completed their targets.');return;}
   if(((r.discipline||'sporting')==='sporting'||isSuperSporting(r))&&!nextSlotOnStand(r,id,r.stands[r.activeStand])){
     notice('Stand complete',shooter(id).name+' has already shot this stand. Move to the next stand, or pick someone who still has targets here.');
@@ -2862,7 +2871,7 @@ function finishSheet(){
     ${placeQ(r)}
     <button class="btn clay" style="margin-bottom:8px" onclick="closeSheet();finishRound()">Save round</button>
     <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet()">Keep scoring</button>
-    <button class="btn ghost" style="color:var(--miss)" onclick="closeSheet();confirmSheet('Discard round','This round will be deleted and cannot be recovered.','Discard',discardRound)">Discard round</button>`);
+    <button class="btn ghost" style="color:var(--miss)" onclick="closeSheet();${r.sync&&!r.sync.host?`confirmSheet('Leave this round','It stays live for everyone else.','Leave',discardRound)">Leave without saving`:`confirmSheet('Discard round','This round will be deleted${r.sync?' for everyone following':''} and cannot be recovered.','Discard',discardRound)">Discard round`}</button>`);
 }
 function vRoundDone(){
   const r=db.live;
@@ -2873,6 +2882,7 @@ function vRoundDone(){
       return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--rule)">
         <b style="font-size:14px">${esc(shooter(id).name)}</b><span class="mono" style="font-weight:900">${s.hit}/${s.shot} · ${s.pct}%</span></div>`}).join('')}
     ${ear?earPanel():''}
+    ${r.sync?livePanel(r):''}
     <div style="margin-top:16px">${placeQ(r)}</div>
     <button class="btn clay" onclick="finishRound()">Save round</button>
   </div>
@@ -2880,6 +2890,11 @@ function vRoundDone(){
 }
 function finishRound(){
   const r=db.live; r.editMiss=null;
+  if(r.sync){                                    // tell everyone following
+    const host=r.sync.host; liveFinal(r,'done');
+    if(!host){save();render();liveKeepSheet();return;}
+    liveStrip(r);
+  }
   r.stands.forEach(st=>{delete st.card;cardForget(st.id);});   // photos are only for the round being shot
   delete r.spell; delete r.away; delete r.placed;
   db.rounds.push(r); db.live=null; cardSweep(); logFill();
@@ -2910,7 +2925,7 @@ function cleanGun(id){
   render();
   notice('Clean logged',gunLabel(gunById(id))+' has been reset to zero shots since last clean.');
 }
-function discardRound(){db.live=null;db.view='home';save();render();}
+function discardRound(){if(db.live&&db.live.sync){if(db.live.sync.host)liveFinal(db.live,'gone');else liveClose();}db.live=null;db.view='home';save();render();}
 function newTrophies(sh){
   const now=trophies(sh);
   const seen=new Set(db.seenTrophies||[]);
@@ -4082,7 +4097,7 @@ function vSettings(){
   </div>
 
   <div class="card"><h2 class="stencil">Your data</h2>
-    <p class="muted" style="margin-bottom:10px">Everything is stored on this device only. Nothing is uploaded, apart from a location sent to the weather service. Clearing your browser data would delete it, so export a backup now and then.</p>
+    <p class="muted" style="margin-bottom:10px">Everything is stored on this device only. Nothing is uploaded, apart from a location sent to the weather service and rounds you choose to share live. Clearing your browser data would delete it, so export a backup now and then.</p>
     <button class="btn ${db.autoBackup?'clay':'ghost'}" style="margin-bottom:8px" onclick="db.autoBackup=!db.autoBackup;save();render()">Auto-backup: ${db.autoBackup?'on':'off'}</button>
     <p class="tiny" style="margin-bottom:10px">Saves a backup to your Downloads the first time you finish a round each day — one file per shooting day, not one per round. To be straight with you: a web page is not allowed to overwrite an existing download, and Android gives no way to ask, so this cannot keep a single rolling file. Take a manual export before you ever wipe or reset the phone.${db.lastBackupDay?' Last automatic backup: '+esc(db.lastBackupDay)+'.':''}</p>
     <button class="btn ghost" style="margin-bottom:8px" onclick="exportBackup()">Export backup</button>
@@ -4693,6 +4708,464 @@ function doImportCode(){
   if(shared)bits.push('The '+shared+' miss reason'+(shared===1?'':'s')+' on your card came from whoever kept the book, so they are recorded as their read rather than yours.');
   notice('Round added',(res.round.ground||'Round')+' on '+res.round.date+'. '+bits.join(' '));
 }
+
+/* =============================================================================
+   LIVE SQUAD SCORING
+
+   One phone scores, the others watch, and any of them can take over.
+
+   - The round is broken into small items (a target, a stand, the shooting order),
+     each stamped with when it changed. Phones swap the whole set and the newest
+     stamp wins, so it does not matter who was offline or in what order messages
+     arrive. Scoring never waits for the network.
+   - There is no Clayscore server. The set is left on free public MQTT relays,
+     which hold the latest copy for anyone who joins late, for a day at most. Two
+     are used at once so either can be down.
+   - Everything is encrypted on the phone. The key is only in the invite link, so
+     the relay sees neither names nor scores. Anyone with the link can read and
+     score, which is the point of it, and is said on screen.
+   - Stand places are not sent.
+============================================================================= */
+var LIVE_HOSTS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+var LIVE_KEEP=86400;                 // seconds the relays may hold a round
+var live=null;                       // connection, for as long as the app is open
+function watching(){return !!(db.live&&db.live.sync&&db.live.sync.role==='watch');}
+// this phone, kept outside the backup so a restored copy is not mistaken for it
+function liveDev(){
+  let d=null;try{d=localStorage.getItem('clayscore_dev');}catch(e){}
+  if(!d)d=liveDev.id=liveDev.id||newId()+Math.random().toString(36).slice(2,8);
+  try{localStorage.setItem('clayscore_dev',d);}catch(e){}
+  return d;
+}
+function liveOver(){return db.live&&db.live.sync&&!!liveGet(db.live.sync,'f');}
+
+/* ---------- a round as stamped items ---------- */
+var LIVE_LOCAL=['scores','stands','activeStand','activeShooter','lastMiss','editMiss','lastAction','spell','away','placed',
+  'updatedAt','gunId','cartridgeId','sync','countedShots','enriched','conditions','check'];
+function liveFlat(r){
+  const o={},m={};
+  Object.keys(r).forEach(k=>{if(!LIVE_LOCAL.includes(k)&&r[k]!==undefined&&typeof r[k]!=='function')m[k]=r[k];});
+  if(m.limits)m.limits=Object.fromEntries(Object.entries(m.limits).map(([k,v])=>[k,v===Infinity?null:v]));
+  m.names=Object.fromEntries(r.shooterIds.map(id=>[id,shooter(id).name]));
+  o.m=m;o.S=r.stands.map(s=>s.id);
+  o.w=((r.conditions||{}).readings||[]);
+  r.stands.forEach(s=>{const c=Object.assign({},s);delete c.card;delete c.log;o['s/'+s.id]=c;});
+  Object.keys(r.scores).forEach(sh=>Object.keys(r.scores[sh]).forEach(id=>{const c=r.scores[sh][id];if(c&&c.r)o['c/'+sh+'/'+id]=c;}));
+  o.n={sh:r.activeShooter,st:r.activeStand};
+  return o;
+}
+function liveStampNow(y){let t=Date.now();Object.values(y.items).forEach(i=>{if(i[0]>=t)t=i[0]+1;});return t;}
+// note what has changed here since last time. True if anything had.
+function liveDiff(r){
+  const y=r.sync; if(!y||y.role!=='score')return false;
+  const now=liveFlat(r); let t=0,any=false;
+  const set=(k,v)=>{const j=JSON.stringify(v),was=y.items[k];if(was&&was[1]===j)return;t=t||liveStampNow(y);y.items[k]=[t,j];any=true;};
+  Object.keys(now).forEach(k=>set(k,now[k]));
+  Object.keys(y.items).forEach(k=>{if(/^[cs]\//.test(k)&&!(k in now))set(k,null);});
+  return any;
+}
+function liveSet(r,k,v){r.sync.items[k]=[liveStampNow(r.sync),JSON.stringify(v)];}
+function liveGet(y,k){const i=y.items[k];return i?JSON.parse(i[1]):null;}
+
+/* ---------- never trust what arrives ----------
+   Ids end up inside page markup, so anything that is not a plain id is refused,
+   and other text loses the characters that could be read as markup. */
+var LIVE_ID=/^[\w-]{1,48}$/;
+function liveClean(v,d){
+  if(d>8)return null;
+  if(v===null||typeof v==='boolean')return v;
+  if(typeof v==='number')return isFinite(v)?v:null;
+  if(typeof v==='string'&&REASONS.includes(v))return v;      // "Didn't mount" keeps its apostrophe
+  if(typeof v==='string')return v.slice(0,300).replace(/[<>"`\\]/g,'').replace(/'/g,'’');
+  if(Array.isArray(v))return v.slice(0,200).map(x=>liveClean(x,d+1));
+  if(typeof v==='object'){const o={};Object.keys(v).slice(0,200).forEach(k=>{if(LIVE_ID.test(k)&&k!=='__proto__'&&k!=='constructor')o[k]=liveClean(v[k],d+1);});return o;}
+  return null;
+}
+function liveOk(k,v){
+  const id=x=>typeof x==='string'&&LIVE_ID.test(x)&&x!=='__proto__'&&x!=='constructor',ids=a=>Array.isArray(a)&&a.every(id);
+  if(k==='m')return !!v&&id(v.id)&&ids(v.shooterIds)&&v.shooterIds.length>0&&v.shooterIds.length<=30&&!!DISCIPLINES[v.discipline||'sporting'];
+  if(k==='S')return ids(v)&&v.length<=80;
+  if(k==='w')return Array.isArray(v);
+  if(k==='n')return !!v&&(v.sh==null||id(v.sh))&&(v.st==null||Number.isInteger(v.st)&&v.st>=0&&v.st<80);
+  if(k==='p')return !!v&&id(v.dev);
+  if(k==='f')return ['done','gone','stop'].includes(v);
+  const p=k.split('/');
+  if(p[0]==='s'&&p.length===2)return id(p[1])&&(v===null||v.id===p[1]&&Array.isArray(v.slots)&&v.slots.length<=200&&v.slots.every(q=>q&&id(q.id)&&(q.owner==null||id(q.owner)))&&(v.birds==null||Array.isArray(v.birds)));
+  if(p[0]==='c'&&p.length===3)return id(p[1])&&id(p[2])&&(v===null||(v.r==='h'||v.r==='m')&&(v.why==null||REASONS.includes(v.why)));
+  return false;
+}
+// take in someone else's items. Says which keys changed and whether we hold newer.
+function liveMerge(y,items){
+  const got=[]; let ahead=false;
+  Object.keys(items).slice(0,20000).forEach(k=>{
+    const i=items[k]; if(!Array.isArray(i)||!(i[0]>0)||typeof i[1]!=='string')return;
+    if(i[0]>Date.now()+864e5)return;                     // a clock a day out would win for ever
+    const was=y.items[k];
+    if(was&&(was[0]>i[0]||was[0]===i[0]&&was[1]>=i[1])){return;}
+    let v; try{v=liveClean(JSON.parse(i[1]),0);}catch(e){return;}
+    if(!liveOk(k,v))return;
+    y.items[k]=[i[0],i[1]];got.push(k);
+  });
+  Object.keys(y.items).forEach(k=>{const i=items[k];if(!i||i[0]<y.items[k][0]||i[0]===y.items[k][0]&&i[1]<y.items[k][1])ahead=true;});
+  return {got:got,ahead:ahead};
+}
+function liveApply(r,keys){
+  const y=r.sync,val=k=>{const i=y.items[k];return i?liveClean(JSON.parse(i[1]),0):null;};
+  if(keys.includes('m')){
+    const m=val('m');
+    Object.keys(m).forEach(k=>{if(!LIVE_LOCAL.includes(k))r[k]=m[k];});
+    if(r.limits)Object.keys(r.limits).forEach(k=>{if(r.limits[k]==null)r.limits[k]=Infinity;});
+  }
+  if(keys.includes('w'))r.conditions={readings:val('w')||[]};
+  if(keys.some(k=>k==='S'||k[0]==='s')){
+    const old={};r.stands.forEach(s=>old[s.id]=s);
+    r.stands=(val('S')||[]).map(id=>{
+      const s=val('s/'+id); if(!s)return old[id]||null;
+      if(old[id]){if(old[id].card)s.card=old[id].card;if(old[id].log)s.log=old[id].log;}
+      return s;}).filter(Boolean);
+  }
+  keys.forEach(k=>{
+    if(k[0]!=='c'||k[1]!=='/')return;
+    const p=k.split('/'),v=val(k);
+    if(v){(r.scores[p[1]]=r.scores[p[1]]||{})[p[2]]=v;}else if(r.scores[p[1]])delete r.scores[p[1]][p[2]];
+  });
+  if(y.role==='watch'){
+    const n=val('n'); if(n){r.activeShooter=n.sh;r.activeStand=Math.max(0,Math.min(n.st||0,r.stands.length-1));}
+    r.lastMiss=null;r.lastAction=null;r.editMiss=null;
+  }else if(keys.some(k=>k[0]==='c')&&r.stands.length)advance(r);
+}
+
+/* ---------- secrets ---------- */
+function b64(u){return btoa(String.fromCharCode(...u)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+function unb64(s){return Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));}
+async function liveKeys(secret){
+  const h=async t=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('clayscore/'+t+'/'+secret)));
+  const topic='clayscore/'+[...(await h('topic')).slice(0,16)].map(x=>x.toString(16).padStart(2,'0')).join('');
+  const key=await crypto.subtle.importKey('raw',(await h('key')),{name:'AES-GCM'},false,['encrypt','decrypt']);
+  return {topic:topic,key:key};
+}
+async function pipeBytes(u,S){return new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(S)).arrayBuffer());}
+async function livePack(key,obj){
+  let u=new TextEncoder().encode(JSON.stringify(obj)),z=0;
+  if(window.CompressionStream){u=await pipeBytes(u,new CompressionStream('gzip'));z=1;}
+  const iv=crypto.getRandomValues(new Uint8Array(12)),c=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,u));
+  const o=new Uint8Array(13+c.length);o[0]=z;o.set(iv,1);o.set(c,13);return o;
+}
+async function liveUnpack(key,o){
+  if(o.length<30||o.length>2e6)return null;
+  let u=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:o.slice(1,13)},key,o.slice(13)));
+  if(o[0]===1)u=await pipeBytes(u,new DecompressionStream('gzip'));
+  return JSON.parse(new TextDecoder().decode(u));
+}
+
+/* ---------- just enough MQTT 5 ----------
+   Connect, subscribe to one topic, publish a kept message, answer pings. */
+function mqttLink(url,topic,on){
+  let ws=null,buf=new Uint8Array(0),dead=false,up=false,wait=1500,ping=0,seen=0,retry=0,pid=1;
+  const E=new TextEncoder(),D=new TextDecoder();
+  const str=s=>{const u=E.encode(s);return [u.length>>8,u.length&255,...u];};
+  const send=(head,body)=>{
+    const L=[];let n=body.length;do{let b=n%128;n=Math.floor(n/128);if(n)b|=128;L.push(b);}while(n);
+    const o=new Uint8Array(1+L.length+body.length);o[0]=head;o.set(L,1);o.set(body,1+L.length);
+    if(ws&&ws.readyState===1)ws.send(o);
+  };
+  const vint=(u,i)=>{let v=0,m=1,b;do{if(i>=u.length)return null;b=u[i++];v+=(b&127)*m;m*=128;if(m>268435456*128)return null;}while(b&128);return [v,i];};
+  const drop=()=>{
+    clearInterval(ping);const was=up;up=false;
+    if(ws){ws.onopen=ws.onmessage=ws.onclose=ws.onerror=null;try{ws.close();}catch(e){}ws=null;}
+    if(was)on.state();
+    if(!dead){clearTimeout(retry);retry=setTimeout(open,wait+Math.random()*1000);wait=Math.min(wait*1.7,30000);}
+  };
+  const packet=(h,u)=>{
+    const type=h>>4; seen=Date.now();
+    if(type===2){ if(u[1]!==0){drop();return;}
+      send(0x82,[0,1,0,...str(topic),4]);}                // 4: do not send my own messages back
+    else if(type===9){ if(u[u.length-1]>=128){drop();return;} up=true;wait=1500;on.state();on.up(api);}
+    else if(type===3){
+      const q=(h>>1)&3,n=u[0]*256+u[1];let i=2+n,id=0;
+      if(D.decode(u.slice(2,2+n))!==topic)return;
+      if(q){id=u[i]*256+u[i+1];i+=2;}
+      const p=vint(u,i); if(!p)return;
+      if(q===1)send(0x40,[id>>8,id&255]);
+      on.message(u.slice(p[1]+p[0]));}
+    else if(type===4){ if(!(u.length>2&&u[2]>=128))on.ack(u[0]*256+u[1],api); }
+    else if(type===14)drop();
+  };
+  function open(){
+    if(dead||ws)return;
+    try{ws=new WebSocket(url,'mqtt');}catch(e){ws=null;return;}
+    const me=ws;ws.binaryType='arraybuffer';buf=new Uint8Array(0);seen=Date.now();
+    ws.onopen=()=>{
+      const cid='cs'+Math.random().toString(36).slice(2,12)+Math.random().toString(36).slice(2,8);
+      send(0x10,[...str('MQTT'),5,2,0,45,0,...str(cid)]);
+      clearInterval(ping);ping=setInterval(()=>{if(Date.now()-seen>70000){drop();return;}send(0xC0,[]);},25000);
+    };
+    ws.onmessage=e=>{
+      if(ws!==me)return;
+      const a=new Uint8Array(e.data),b=new Uint8Array(buf.length+a.length);b.set(buf);b.set(a,buf.length);buf=b;
+      for(;;){
+        if(buf.length<2)return; const l=vint(buf,1); if(!l||buf.length<l[1]+l[0])return;
+        const h=buf[0],u=buf.slice(l[1],l[1]+l[0]);buf=buf.slice(l[1]+l[0]);packet(h,u);if(ws!==me)return;
+      }
+    };
+    ws.onclose=ws.onerror=()=>{if(ws===me)drop();};
+    setTimeout(()=>{if(ws===me&&!up)drop();},12000);
+  }
+  const api={
+    isUp:()=>up,
+    publish(bytes){ if(!up)return 0; pid=pid%65000+1;
+      send(0x33,[...str(topic),pid>>8,pid&255,5,2,(LIVE_KEEP>>>24)&255,(LIVE_KEEP>>>16)&255,(LIVE_KEEP>>>8)&255,LIVE_KEEP&255,...bytes]);return pid;},
+    kick(){if(!up&&!dead){wait=1500;if(!ws){clearTimeout(retry);open();}}},
+    close(){dead=true;clearTimeout(retry);if(up)send(0xE0,[]);drop();}
+  };
+  open();return api;
+}
+
+/* ---------- keeping phones in step ---------- */
+async function liveOpen(){
+  const r=db.live; if(!r||!r.sync||live)return;
+  const me=live={id:r.id,sent:0,acked:0,vers:1,links:[],pend:{},heard:false};
+  let k; try{k=await liveKeys(r.sync.k);}catch(e){if(live===me)live=null;return;}
+  if(live!==me)return;
+  me.key=k.key;
+  me.links=LIVE_HOSTS.map(u=>mqttLink(u,k.topic,{
+    state:()=>{if(live===me)liveBar();},
+    up:()=>{if(live===me){liveSoon(me.heard?150:1200);liveBar();}},    // let the kept copy arrive first
+    ack:(id,l)=>{const v=me.pend[me.links.indexOf(l)+'/'+id];if(v>me.acked){me.acked=v;liveBar();}},
+    message:b=>liveHear(me,b)}));
+  me.tick=setInterval(()=>{const x=db.live;if(live===me&&x&&x.sync&&liveDiff(x)){me.vers++;save();liveSoon(100);}},3000);
+}
+function liveClose(l){const x=l||live;if(!x)return;clearInterval(x.tick);clearTimeout(x.timer);x.links.forEach(k=>k.close());if(live===x)live=null;}
+function liveSoon(ms){
+  const me=live; if(!me)return;
+  if(me.timer&&me.due<=Date.now()+ms)return;
+  clearTimeout(me.timer);me.due=Date.now()+ms;
+  me.timer=setTimeout(()=>{me.timer=0;const r=db.live;if(live===me&&r&&r.sync)liveSend(me,r.sync.items);},ms);
+}
+async function liveSend(me,items){
+  if(!me.key||!items.m)return;
+  const v=me.vers,b=await livePack(me.key,{v:1,items:items});
+  me.links.forEach((l,i)=>{const id=l.publish(b);if(id)me.pend[i+'/'+id]=v;});
+  liveBar();
+}
+async function liveHear(me,bytes){
+  let d=null; try{d=await liveUnpack(me.key,bytes);}catch(e){}
+  if(!d&&live===me&&db.live&&db.live.sync&&db.live.sync.joining){liveLeave();notice('Could not read that round','The link may be incomplete, or this browser may be too old.');return;}
+  const r=db.live; if(live!==me||!d||d.v!==1||!d.items||!r||!r.sync||r.id!==me.id)return;
+  const first=!me.heard; me.heard=true;
+  if(liveDiff(r))me.vers++;
+  if(first&&r.sync.joining){liveFirst(r,d.items);return;}
+  const out=liveMerge(r.sync,d.items);
+  liveTook(r,out.got);
+  if(out.ahead)liveSoon(300+Math.random()*900);
+}
+function liveTook(r,got){
+  if(!got.length)return;
+  const y=r.sync,p=liveGet(y,'p'),f=liveGet(y,'f');
+  if(p&&p.dev!==liveDev()&&y.role==='score'){
+    y.role='watch';if(ear)earStop();closeSheet();
+    notice('Someone else is scoring now',(liveClean(p.name,0)||'Another phone')+' has taken over. You can take it back at any time.');
+  }
+  liveApply(r,got);
+  save();
+  if(f&&got.includes('f')){liveEnded(r,f);return;}
+  if(db.view==='capture'||db.view==='home')render();
+}
+
+// called with every save: note what changed, and pass it on
+function liveTouch(r){if(r===db.live&&liveDiff(r)&&live){live.vers++;liveSoon(500);}}
+// keep the connection matched to the round that is open
+function liveCheck(){
+  const r=db.live,want=!!(r&&r.sync&&!liveOver());
+  if(live&&(!want||live.id!==r.id))liveClose();
+  if(want&&!live)liveOpen();
+}
+
+/* ---------- starting, joining, handing over ---------- */
+function liveUrl(k){return location.origin+location.pathname+'#live='+k;}
+function livePen(){const s=me();return {dev:liveDev(),name:s?s.name:'Another phone'};}
+function liveShare(){
+  const r=db.live; if(!r)return;
+  if(!window.crypto||!crypto.subtle){notice('Not available here','This browser cannot encrypt the scores, so live scoring is switched off.');return;}
+  if(r.sync){liveInvite();return;}
+  confirmSheet('Share this round live','The squad can follow the scores on their own phones, and anyone with the link can take over scoring. Names and scores are encrypted before they leave this phone, and pass through free public relay servers that can’t read them. Stand places are not sent.','Share live',()=>{
+    r.sync={k:b64(crypto.getRandomValues(new Uint8Array(16))),role:'score',host:true,items:{}};
+    liveSet(r,'p',livePen());saveRound(r);liveOpen();render();liveInvite();
+  });
+}
+function liveQr(text){
+  if(!window.qrcode)return '';
+  const q=qrcode(0,'M');q.addData(text);q.make();const n=q.getModuleCount();let d='';
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(q.isDark(y,x))d+=`M${x+4} ${y+4}h1v1h-1z`;
+  return `<svg viewBox="0 0 ${n+8} ${n+8}" role="img" aria-label="QR code to join this round" style="display:block;width:min(240px,70%);margin:0 auto 14px;background:#fff;border-radius:10px"><path d="${d}" fill="#000"/></svg>`;
+}
+function loadScript(src){
+  return new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>{s.remove();no(new Error('load'));};document.head.appendChild(s);});
+}
+async function liveInvite(){
+  const r=db.live; if(!r||!r.sync)return;
+  if(!window.qrcode){try{await loadScript('lib/qrcode.js');}catch(e){}}
+  if(db.live!==r||!r.sync)return;
+  sheet(`<h3>Invite the squad</h3>
+    <p class="muted" style="margin:6px 0 12px">They point their camera at this, or open the link you send. Anyone with it can see and change the scores.</p>
+    ${liveQr(liveUrl(r.sync.k))}
+    <button class="btn clay" style="margin-bottom:8px" onclick="liveSendLink()">Send the link</button>
+    ${r.sync.role==='score'&&r.sync.host?`<button class="btn ghost" style="margin-bottom:8px;color:var(--miss)" onclick="closeSheet();confirmSheet('Stop sharing','The others will stop seeing this round. It carries on as normal on this phone.','Stop sharing',liveStop)">Stop sharing</button>`:''}
+    <button class="btn ghost" onclick="closeSheet()">Close</button>`);
+}
+function liveSendLink(){
+  const u=liveUrl(db.live.sync.k),t='Follow our round live on Clayscore'+(db.live.ground?' at '+db.live.ground:'')+':';
+  const copy=()=>{(navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(()=>notice('Link copied','Paste it into your squad chat.'),
+    ()=>sheet(`<h3>Copy this link</h3><textarea class="field" rows="3" readonly style="margin:10px 0" onclick="this.select()">${esc(u)}</textarea><button class="btn" onclick="closeSheet()">Done</button>`));};
+  if(navigator.share)navigator.share({text:t,url:u}).catch(e=>{if(!e||e.name!=='AbortError')copy();}); else copy();
+}
+/* Say goodbye properly. The last word is kept on the phone until a relay has
+   it, so finishing with no signal still reaches the others later. */
+function liveFinal(r,word){
+  if(!r.sync)return;
+  liveDiff(r);liveSet(r,'f',word);
+  db.liveOut=(db.liveOut||[]).concat({k:r.sync.k,items:JSON.parse(JSON.stringify(r.sync.items)),at:Date.now()}).slice(-3);
+  if(live)liveClose();
+  liveFlush();
+}
+async function liveFlush(){
+  db.liveOut=(db.liveOut||[]).filter(o=>Date.now()-o.at<LIVE_KEEP*1000);
+  for(const o of db.liveOut){
+    if(liveFlush[o.k])continue; liveFlush[o.k]=true;
+    let links=[],n=0,wait=0;
+    const stop=()=>{clearInterval(wait);links.forEach(l=>l.close());delete liveFlush[o.k];};
+    const k=await liveKeys(o.k).catch(()=>null); if(!k){stop();continue;}
+    const say=async l=>{const b=await livePack(k.key,{v:1,items:o.items});l.publish(b);};
+    links=LIVE_HOSTS.map(u=>mqttLink(u,k.topic,{state(){},
+      up:l=>setTimeout(()=>say(l),1200),
+      message:async b=>{try{const d=await liveUnpack(k.key,b);if(d&&d.v===1&&d.items)liveMerge(o,d.items);}catch(e){}},
+      ack:()=>{const i=(db.liveOut||[]).findIndex(x=>x.k===o.k&&x.at===o.at);if(i>=0){db.liveOut.splice(i,1);save();}
+        setTimeout(stop,4000);}}));                         // a moment for the second relay
+    wait=setInterval(()=>{if(++n>20)stop();},6000);
+  }
+}
+function liveStrip(r){delete r.sync;delete r.names;}
+function liveStop(){const r=db.live;if(!r||!r.sync)return;liveFinal(r,'stop');liveStrip(r);saveRound(r);render();}
+function liveLeave(){if(live)liveClose();db.live=null;db.view='home';save();closeSheet();render();}
+function liveTake(){
+  confirmSheet('Score from this phone','The phone scoring now will switch to watching.','Take over',()=>{
+    const r=db.live; if(!r||!r.sync)return;
+    r.sync.role='score';liveSet(r,'p',livePen());advance(r);saveRound(r);if(live)live.vers++;liveSoon(50);render();
+  });
+}
+function liveJoinSheet(){
+  sheet(`<h3>Join a live round</h3>
+    <p class="muted" style="margin:6px 0 10px">Point your phone’s camera at the scorer’s code, or paste the link they sent.</p>
+    <textarea class="field" id="livelink" rows="3" placeholder="https://…#live=…" aria-label="Live round link" style="margin-bottom:10px"></textarea>
+    <button class="btn clay" style="margin-bottom:8px" onclick="liveJoin(document.getElementById('livelink').value)">Join</button>
+    <button class="btn ghost" onclick="closeSheet()">Cancel</button>`);
+}
+function liveJoin(text){
+  const m=/live=([\w-]{22})(?![\w-])/.exec(text||'');
+  if(!m){notice('That link doesn’t look right','Copy the whole message from the scorer and try again.');return;}
+  if(!window.crypto||!crypto.subtle){notice('Not available here','This browser cannot read encrypted scores.');return;}
+  if(db.live&&db.live.sync&&db.live.sync.k===m[1]){db.view='capture';closeSheet();save();render();liveOpen();return;}
+  if(db.live){notice('You have a round in progress','Finish or discard it first, then open the link again.');return;}
+  const r=newRound();r.sync={k:m[1],role:'watch',items:{},joining:true};
+  db.live=r;db.view='capture';closeSheet();save();render();liveOpen();
+}
+function liveFirst(r,items){
+  delete r.sync.joining;
+  const out=liveMerge(r.sync,items);
+  if(!r.sync.items.m||!r.sync.items.S){liveLeave();notice('Could not read that round','Ask the scorer to send the link again.');return;}
+  liveApply(r,out.got); if(live)live.id=r.id;
+  if(db.rounds.some(x=>x.id===r.id)){liveLeave();notice('Already saved','That round is already in your history.');return;}
+  save();const f=liveGet(r.sync,'f'); if(f){liveEnded(r,f);return;}
+  render();
+}
+/* ---------- the end of a round ---------- */
+function liveEnded(r,how){
+  if(live)liveClose();
+  if(how==='done'){render();liveKeepSheet();return;}
+  const host=r.sync.host;
+  if(host&&how==='stop'){liveStrip(r);saveRound(r);render();notice('Sharing stopped','The round carries on as normal on this phone.');return;}
+  db.live=null;db.view='home';save();closeSheet();render();
+  notice(how==='gone'?'Round discarded':'Sharing stopped',how==='gone'?'The scorer discarded the round, so nothing was saved.':'The scorer stopped sharing this round.');
+}
+function liveKeepSheet(){
+  const r=db.live; if(!r||!r.sync)return;
+  if(r.sync.host){sheet(`<h3>Round finished</h3><p class="muted" style="margin:6px 0 14px">${esc(r.ground||'The round')} is complete.</p><button class="btn clay" onclick="closeSheet();liveStrip(db.live);finishRound()">Save round</button>`);return;}
+  const s=me(),k=s?gkey(s.name):'';
+  sheet(`<h3>Round finished</h3>
+    <p class="muted" style="margin:6px 0 12px">Which one is you? Your score will be added to your stats.</p>
+    ${r.shooterIds.map(id=>{const t=roundStats(r,id);return `<button class="btn ${k&&gkey(shooter(id).name)===k?'clay':'ghost'}" style="margin-bottom:8px" onclick="liveKeep('${id}')">${esc(shooter(id).name)} ${t.hit}/${t.shot}</button>`;}).join('')}
+    <button class="btn ghost" style="margin:8px 0" onclick="liveKeep(null)">I wasn’t shooting, save it anyway</button>
+    <button class="btn ghost" onclick="closeSheet();liveLeave()">Don’t save</button>`);
+}
+function liveKeep(mine){
+  const r=db.live; if(!r)return; closeSheet();
+  const map={},used=new Set(),nk=n=>gkey(n).replace(/[’'"`]/g,''); let self=me();
+  if(mine){if(!self){self={id:newId(),name:shooter(mine).name,me:true};db.shooters.push(self);}map[mine]=self.id;used.add(self.id);}
+  r.shooterIds.forEach(id=>{
+    if(map[id])return;
+    const n=shooter(id).name;let s=db.shooters.find(x=>nk(x.name)===nk(n)&&!used.has(x.id)&&!(mine&&x.me));
+    if(!s){s={id:newId(),name:n,me:false};db.shooters.push(s);}
+    map[id]=s.id;used.add(s.id);
+  });
+  liveStrip(r);
+  const swap=o=>Object.fromEntries(Object.entries(o||{}).map(([k,v])=>[map[k]||k,v]));
+  r.shooterIds=r.shooterIds.map(id=>map[id]);
+  ['scores','limits','nominations'].forEach(k=>{if(r[k])r[k]=swap(r[k]);});
+  r.stands.forEach(st=>st.slots.forEach(q=>{if(q.owner)q.owner=map[q.owner]||q.owner;}));
+  // a reason the scorer gave is their read of the miss, not the shooter's own
+  Object.values(r.scores).forEach(o=>Object.values(o).forEach(c=>{if(c.why&&!c.whyAuto)c.whySrc='shared';}));
+  r.activeShooter=map[r.activeShooter]||r.activeShooter;
+  if(!me()){db.rounds.push(r);db.live=null;db.view='home';save();render();return;}
+  finishRound();
+}
+
+/* ---------- on screen ---------- */
+function liveState(){
+  if(!live)return 'Connecting…';
+  if(!live.links.some(l=>l.isUp()))return navigator.onLine===false?'No signal':'Connecting…';
+  if(watching())return 'Live';
+  return live.acked>=live.vers?'Live · up to date':'Live · sending';
+}
+function liveInner(r){
+  if(!r.sync)return `<div style="border-top:1px solid var(--rule);margin-top:8px;padding-top:8px;display:flex;align-items:center"><b style="flex:1;font-size:13px">Let the squad follow live</b><button class="chip" style="padding:10px 14px" onclick="liveShare()">Share live</button></div>`;
+  const on=live&&live.links.some(l=>l.isUp());
+  return `<div style="border-top:1px solid var(--rule);margin-top:8px;padding-top:8px;display:flex;align-items:center;gap:8px">
+    <span style="width:10px;height:10px;border-radius:50%;background:var(--${on?'hit':'faint'})"></span>
+    <b style="flex:1;font-size:13px" aria-live="polite">${esc(liveState())}${on?'':'<span class="tiny" style="display:block">Scores are kept here and sent when it reconnects.</span>'}</b>
+    <button class="chip" style="padding:10px 14px" onclick="liveInvite()">Invite</button></div>`;
+}
+function livePanel(r){return '<div id="livebar">'+liveInner(r)+'</div>';}
+function liveBar(){const el=document.getElementById('livebar'),r=db.live;if(el&&r)el.innerHTML=liveInner(r);}
+function vWatch(r){
+  const y=r.sync,p=liveGet(y,'p');
+  if(liveOver())return `<div class="card ruled" style="text-align:center;padding:26px 18px"><h3 style="font-size:20px;font-weight:900">Round finished</h3>
+    <p class="muted" style="margin:8px 0 16px">${esc(r.ground||'Untitled round')}</p><button class="btn clay" onclick="liveKeepSheet()">Save round</button></div>
+    ${renderScoreboard(r,{title:'Final standings',final:true})}`;
+  if(y.joining||!r.stands.length)return `<div class="card ruled" style="text-align:center;padding:26px 18px"><h3 style="font-size:20px;font-weight:900">Joining the round</h3>
+    <p class="muted" style="margin:8px 0 16px">Waiting for the scores. This needs a signal.</p><button class="btn ghost" onclick="liveLeave()">Cancel</button></div>`;
+  const st=r.stands[r.activeStand]||r.stands[0],sh=r.activeShooter,t=roundStats(r,sh);
+  const by=p&&p.name?liveClean(p.name,0):'another phone',over=r.shooterIds.every(id=>done(r,id));
+  const pips=st.slots.map((q,i)=>{const c=(r.scores[sh]||{})[q.id],x=c&&c.r||'';
+    return `<div class="pip ${x}" style="${pairPos(st,i)===1?'margin-right:9px;':''}${c&&(c.by==='assumed'||c.whyAuto)?'box-shadow:inset 0 0 0 2px rgba(255,255,255,.6)':''}">${(r.discipline||'sporting')==='sporting'&&(st.birds||[]).length?LETTER[birdIdx(st,i)]:i+1}</div>`;}).join('');
+  return `<div class="card ruled capture"><div class="tgt-head"><div>
+      <div class="tiny">${esc(r.ground||'Round')} · ${over?'all targets shot':'Stand '+(st.station||r.activeStand+1)+' of '+r.stands.filter(s=>!isSkeet(r)||s.station).length}</div>
+      <div class="tgt-num">${over?'Round complete':esc(shooter(sh).name)}</div>
+      <div class="tiny">${over?'Waiting for the scorer to save it':'Shooting now'}</div></div>
+      ${over?'':`<div class="mono" style="font-size:22px;font-weight:900">${t.hit}/${t.shot}</div>`}</div>
+    ${over?'':`<div class="pips" style="margin:14px 0">${pips}</div>`}
+    <p class="muted" style="margin:10px 0">Scored by ${esc(by)}.</p>
+    ${livePanel(r)}
+    <div class="row" style="margin-top:12px"><button class="btn ghost" style="flex:1" onclick="confirmSheet('Leave this round','It stays live for everyone else. You can rejoin with the same link.','Leave',liveLeave)">Leave</button>
+    <button class="btn" style="flex:1" onclick="liveTake()">Score from here</button></div></div>
+    ${renderScoreboard(r,over?{title:'Final standings',final:true}:{})}`;
+}
+function liveHash(){
+  if(!/^#live=/.test(location.hash))return;
+  const h=location.hash;history.replaceState(null,'',location.pathname+location.search);liveJoin(h);
+}
+window.addEventListener('hashchange',liveHash);
+window.addEventListener('online',()=>{if(live)live.links.forEach(l=>l.kick());liveFlush();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live)live.links.forEach(l=>l.kick());});
 
 /* =============================================================================
    REPORT
@@ -6208,11 +6681,13 @@ function boot(){
     db.trophySet=2;save();
   }
   setTimeout(logFill,3000);
+  setTimeout(liveFlush,2000);
   if(db.view==='enrich'&&!enr)db.view='home';
   if(db.view==='check'&&!chk)db.view='home';   // a blind check must never resume half-done
   if(db.view==='setup'&&!db.live)draft=null;
   render();
   if(db.view==='settings')storageInfo();
+  liveHash();
   if('serviceWorker' in navigator){navigator.serviceWorker.register("sw.js").catch(()=>{});}
   cardSweep();
   setTimeout(ocrWarm,4000);     // after the app is up, so it never slows opening
