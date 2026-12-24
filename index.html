@@ -43,14 +43,10 @@ body.dark{
 .rp-seg{display:flex;background:var(--ink-3);border-radius:10px;padding:3px}.rp-seg button{color:#fbf9f4;font-weight:800;font-size:13px;padding:9px 14px;border-radius:8px}
 .rp-seg button[aria-pressed=true]{background:#fbf9f4;color:#12161d}.rp-x{color:#fbf9f4;font-size:18px;width:44px;height:44px}
 .rp-map{position:relative;flex:1;min-height:0;background:#dfe5cf}#rp-map{position:absolute;inset:0}
-.rp-msg{position:absolute;left:16px;right:16px;top:16px;background:#fbf9f4;color:#12161d;border-radius:10px;padding:10px 12px;font-size:13px;font-weight:700}
-.rp-note{position:absolute;left:8px;top:8px;right:60px;font-size:11px;font-weight:700;color:#12161d;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 3px #fff;pointer-events:none}
-.rp-msg:not([style*=none])+.rp-note{display:none}
+.rp-msg{position:absolute;left:16px;right:16px;bottom:70px;z-index:3;background:#fbf9f4;color:#12161d;border-radius:10px;padding:10px 12px;font-size:13px;font-weight:700}
 .rp-bot{background:var(--paper);padding:12px 16px calc(12px + var(--safe-b));max-height:56vh;overflow:auto}
 .rp-h{display:flex;align-items:baseline;justify-content:space-between}.rp-h h3{font-size:19px;font-weight:900}.rp-h span{font-weight:800;font-size:13px}
-.rp-bot p{font-size:12px;color:var(--muted);margin-top:2px}
-.rp-sc{display:flex;gap:8px;overflow-x:auto;margin:10px 0}.rp-sc div{flex:1 0 92px;border:1px solid var(--rule);border-radius:10px;padding:7px 10px}
-.rp-sc span,.rp-sc small{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rp-sc b{font-size:19px;font-weight:900;font-variant-numeric:tabular-nums}
+.rp-bot .rp-note{margin-top:8px;font-size:11px}.rp-bot p{font-size:12px;color:var(--muted);margin-top:2px}
 .rp-line{position:relative;height:34px}.rp-track{position:absolute;left:11px;right:11px;top:14px;height:6px;border-radius:3px;background:var(--rule)}
 .rp-track i{position:absolute;top:0;height:6px;border-radius:3px;background:var(--clay)}
 #rp-t{position:absolute;inset:0;width:100%;height:34px;margin:0;background:none;-webkit-appearance:none;appearance:none}
@@ -71,6 +67,18 @@ body.dark{
 .rp-out h3{font-size:19px;font-weight:900}.rp-out p{font-size:13px;color:var(--muted);margin:6px 0 14px}.rp-out .btn{margin-bottom:8px}
 .rp-bar{height:8px;border-radius:4px;background:var(--rule);overflow:hidden;margin-bottom:14px}.rp-bar i{display:block;height:100%;width:0;background:var(--clay)}
 .rp-map .maplibregl-ctrl-attrib{font-size:10px;line-height:15px}
+.rp-pin span:empty{display:none}
+.rp-hud{position:absolute;left:8px;right:8px;top:8px;z-index:3;padding:10px 12px;border-radius:14px;color:#fff;background:rgba(12,16,23,.6);border:1px solid rgba(255,255,255,.18);-webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);pointer-events:none}
+.rp-hud p{font-size:12px;font-weight:600;color:#d5dbe3;margin-top:1px}.rp-hud .rp-l{margin-top:5px}
+.rp-row{display:flex;align-items:center;gap:7px;margin-top:3px;padding:3px 6px;border-radius:7px;font-size:13px;font-variant-numeric:tabular-nums}.rp-row.me{background:rgba(232,98,29,.38)}
+.rp-row em{font-style:normal;font-weight:900;color:#ffb48a;width:10px}.rp-row b{flex:0 1 84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-row span{font-weight:800;min-width:30px;text-align:right}.rp-row strong{min-width:46px;text-align:right;font-size:15px}.rp-row strong small{font-size:11px;color:#d5dbe3}
+.rp-dots{flex:1;display:flex;flex-wrap:wrap;gap:3px}.rp-dots i{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.25)}
+.rp-dots i.h{background:#4fd08a}.rp-dots i.m{background:none;border:2px solid #ff8577}.rp-dots i.e{margin-right:4px}
+.rp-pop{position:absolute;left:0;right:0;bottom:21%;z-index:4;text-align:center;opacity:0;pointer-events:none;color:#fff;font-weight:900;text-shadow:0 2px 14px rgba(0,0,0,.8),0 0 3px #000}
+.rp-pop b{display:block;font-size:62px;line-height:1}.rp-pop span{display:block;font-size:25px;color:#ffa35f}.rp-pop.go{animation:rppop 1.3s ease-out}
+@keyframes rppop{0%{opacity:0;transform:scale(.6)}15%{opacity:1;transform:scale(1.1)}30%{transform:scale(1)}70%{opacity:1}100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.rp-pop.go{animation:none}}
 .rp-dot{width:18px;height:18px;border-radius:50%;background:#e8621d;border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.5);z-index:4}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%}
@@ -249,7 +257,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v53';
+var APP_VERSION='v54';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -5247,6 +5255,45 @@ function rpPoint(S,u){
   const e=f*f*(3-2*f);return [a[0]+(b[0]-a[0])*e,a[1]+(b[1]-a[1])*e];
 }
 function rpScore(r,st,sh){let h=0,n=0;st.slots.forEach(q=>{const c=r.scores[sh]&&r.scores[sh][q.id];if(c&&c.r){n++;if(c.r==='h')h++;}});return {h:h,n:n};}
+// each target on a stand in order, with first and second shots and the reasons given for misses
+function rpShots(r,st,sh){
+  const o={p:[],s:[[0,0],[0,0]],why:[]};
+  st.slots.forEach((q,i)=>{
+    const c=r.scores[sh]&&r.scores[sh][q.id]; if(!c||!c.r)return; const k=pairPos(st,i);
+    o.p.push({r:c.r,end:k===1});
+    if(k===0||k===1){o.s[k][1]++;if(c.r==='h')o.s[k][0]++;}
+    if(c.r==='m'&&c.why&&c.why!=='Unsure'&&!o.why.includes(c.why))o.why.push(c.why);
+  });
+  return o;
+}
+/* What the scoreboard says right now, used by the screen and the video alike.
+   While playing, a stand's targets light up one at a time in the order they were
+   scored, and the totals climb with them. Paused, everything is shown. */
+function rpBoard(me){
+  const S=me.S,r=me.r,i=Math.min(Math.floor(me.u),S.length-1),going=me.u>i,z=going?S[i+1]:S[i],mine=rpMine(r);
+  const part=me.play&&!going&&!me.still?Math.min(1,(me.dwell||0)/.62):1,g=z.st.log,w=g.wx,up=g.elev!=null?g.elev:g.alt;
+  const rows=r.shooterIds.map((id,n)=>{
+    let H=0,N=0,run=0,best=0; const hit=x=>{N++;if(x.r==='h'){H++;run++;best=Math.max(best,run);}else run=0;};
+    S.slice(0,going?i+1:i).forEach(k=>rpShots(r,k.st,id).p.forEach(hit));
+    const was=H,o=going?{p:[],s:[[0,0],[0,0]],why:[]}:rpShots(r,z.st,id),on=Math.round(o.p.length*part),seen=o.p.slice(0,on);seen.forEach(hit);
+    return {id:id,n:n,name:shooter(id).name,mine:id===mine,o:o,on:on,h:seen.filter(x=>x.r==='h').length,H:H,N:N,was:was,run:run};
+  }).sort((a,b)=>b.H-a.H||a.n-b.n);
+  rows.forEach((x,k)=>x.rank=k&&rows[k-1].H===x.H?rows[k-1].rank:k+1);
+  const M=rows.find(x=>x.mine);
+  return {i:i,going:going,z:z,part:part,rows:rows,M:M,key:i+(going?'>':':')+rows.map(x=>x.on).join(),
+    title:(going?'On to stand ':'Stand ')+z.n,
+    bits:[up!=null?Math.round(up)+' m up':'',w&&w.temp!=null?Math.round(w.temp)+'°C':'',w&&w.wind!=null?w.windBand+' '+Math.round(w.wind)+'mph'+(w.dir!=null?' '+cardinal(w.dir):''):''].filter(Boolean).join(' · ')||'No height or weather saved',
+    birds:(z.st.birds||[]).map(b=>b&&b.pres).filter(Boolean).join(' · '),
+    line:part<1||going?'':[M.o.s[0][1]&&M.o.s[1][1]?'1st shot '+M.o.s[0].join('/')+' · 2nd '+M.o.s[1].join('/'):'',M.o.why.length?'Missed: '+M.o.why.join(', ').toLowerCase():''].filter(Boolean).join(' · ')};
+}
+// the most rows that fit, always including the shooter whose phone it is
+function rpRows(B){const a=B.rows.slice(0,6);if(!a.includes(B.M))a[5]=B.M;return a;}
+// what to shout about once a stand is in
+function rpCheer(B){
+  const M=B.M,n=M.o.p.length; if(!n)return null;
+  const lead=B.rows.length>1&&M.rank===1&&B.rows.filter(x=>x.rank===1).length===1&&B.rows.some(x=>x!==M&&x.was>=M.was)&&B.i>0;
+  return {big:M.h+'/'+n,sub:M.h===n?'Straight!':lead?'Takes the lead':M.run>=5?M.run+' in a row':''};
+}
 function rpBearing(a,b){
   const x=(b[0]-a[0])*Math.cos(a[1]*Math.PI/180),y=b[1]-a[1];
   return Math.hypot(x,y)<2e-5?null:Math.atan2(x,y)*180/Math.PI;     // under about 2m is no direction at all
@@ -5264,14 +5311,14 @@ async function replayOpen(id){
       <div class="rp-seg" role="group" aria-label="View"><button id="rp-2d" aria-pressed="true" onclick="rpView(false)">Map</button><button id="rp-3d" aria-pressed="false" onclick="rpView(true)">3D</button></div>
       <button class="rp-share" onclick="rpShare()">Share</button>
       <button class="rp-x" onclick="replayClose()" aria-label="Close">&#10005;</button></div>
-    <div class="rp-map"><div id="rp-map"></div><div id="rp-msg" class="rp-msg" aria-live="polite">Loading the map…</div><div id="rp-note" class="rp-note"></div>
+    <div class="rp-map"><div id="rp-map"></div><div id="rp-card" class="rp-hud"></div><div id="rp-pop" class="rp-pop" aria-hidden="true"></div><div id="rp-msg" class="rp-msg" aria-live="polite">Loading the map…</div>
       <div id="rp-views" class="rp-views" style="display:none"><div role="group" aria-label="Camera">${Object.keys(RP_VIEWS).map(k=>`<button data-v="${k}" aria-pressed="${k==='behind'}" onclick="rpLook('${k}')">${RP_VIEWS[k][0]}</button>`).join('')}</div>
         <button aria-label="Turn left" onclick="rpTurn(-30)">&#8634;</button><button aria-label="Turn right" onclick="rpTurn(30)">&#8635;</button></div></div>
-    <div class="rp-bot"><div id="rp-card"></div>
+    <div class="rp-bot">
       <div class="rp-line"><div class="rp-track">${S.map(x=>`<i style="left:${pc(x.from)}%;width:max(4px,${(pc(x.to)-pc(x.from)).toFixed(2)}%)"></i>`).join('')}</div>
         <input type="range" id="rp-t" min="${t0}" max="${t1}" step="1" value="${t0}" aria-label="Time of day" oninput="rpSeek(+this.value)"></div>
       <div class="rp-ends"><span>${rpHm(t0)}</span><b id="rp-now"></b><span>${rpHm(t1)}</span></div>
-      <div class="row"><button class="btn ghost" style="flex:1" onclick="rpStep(-1)">Back</button><button class="btn clay" style="flex:1.4" id="rp-play" onclick="rpPlay()">Play</button><button class="btn ghost" style="flex:1" onclick="rpStep(1)">Next</button></div></div><div id="rp-out" class="rp-out" style="display:none"></div>`;
+      <div class="row"><button class="btn ghost" style="flex:1" onclick="rpStep(-1)">Back</button><button class="btn clay" style="flex:1.4" id="rp-play" onclick="rpPlay()">Play</button><button class="btn ghost" style="flex:1" onclick="rpStep(1)">Next</button></div><p id="rp-note" class="rp-note"></p></div><div id="rp-out" class="rp-out" style="display:none"></div>`;
   document.body.appendChild(el);
   me.key=e=>{if(e.key==='Escape')replayClose();};document.addEventListener('keydown',me.key);
   el.querySelector('.rp-x').focus();
@@ -5312,7 +5359,7 @@ function rpStyle(){
 function rpMap(me,M){
   const P=me.S.map(x=>x.at).filter(Boolean),B=P.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);
   me.box=[[B[0],B[1]],[B[2],B[3]]];
-  const map=me.map=new M.Map({container:'rp-map',style:rpStyle(),bounds:me.box,fitBoundsOptions:{padding:60,maxZoom:17},maxPitch:75,maxZoom:18.5,attributionControl:{compact:true}});
+  const map=me.map=new M.Map({container:'rp-map',style:rpStyle(),bounds:me.box,fitBoundsOptions:{padding:rpFitPad(),maxZoom:17},maxPitch:75,maxZoom:18.5,attributionControl:{compact:true}});
   let drew=false;
   map.on('data',e=>{if(e.sourceId==='shade'&&e.tile&&!drew){drew=true;rpSay(me,'');}});
   map.on('error',()=>{if(!drew)rpSay(me,navigator.onLine===false?'No signal, so the map can’t load.':'Some of the map couldn’t load.');});
@@ -5330,7 +5377,7 @@ function rpMap(me,M){
   me.S.forEach((x,i)=>{
     if(!x.at)return; const k=x.at.join(); if(seen[k])return; seen[k]=1;
     const b=document.createElement('button'),s=rpScore(me.r,x.st,mine);b.className='rp-pin';b.dataset.i=i;
-    b.innerHTML=`<b>${x.n}</b>${s.n?`<span>${s.h}/${s.n}</span>`:''}`;b.setAttribute('aria-label','Stand '+x.n);
+    b.innerHTML=`<b>${x.n}</b><span></span>`;b.dataset.s=s.n?s.h+'/'+s.n:'';b.setAttribute('aria-label','Stand '+x.n);
     b.onclick=e=>{e.stopPropagation();rpGo(i);};
     me.marks.push(new M.Marker({element:b,anchor:'bottom'}).setLngLat(x.at).addTo(map));
   });
@@ -5345,7 +5392,7 @@ function rpView(three){
     me.map.setTerrain(three?{source:'dem',exaggeration:RP_TALL}:null);me.up=null;
     if(three)me.map.once('idle',()=>{if(rp===me&&me.three){rpTint(me);me.map.triggerRepaint();if(!me.play)rpDraw();}});
     me.map.setPaintProperty('shade','hillshade-exaggeration',three?.8:.55);
-    if(!three)me.map.fitBounds(me.box,{padding:60,maxZoom:17,pitch:0,bearing:0,duration:me.still?0:900});
+    if(!three){me.map.setPadding({top:0,bottom:0,left:0,right:0});me.map.fitBounds(me.box,{padding:rpFitPad(),maxZoom:17,pitch:0,bearing:0,duration:me.still?0:900});}
     else{me.bear=rpAim(me);me.turn=me.tip=me.near=0;rpGlide(me,1400);}
     ['dragPan','dragRotate','touchZoomRotate','touchPitch','scrollZoom','doubleClickZoom','keyboard'].forEach(k=>me.map[k]&&me.map[k][three?'disable':'enable']());
   }
@@ -5365,12 +5412,17 @@ function rpCam(me){
   // stand the camera on the ground: the terrain arrives in pieces, so ease to its height
   const at=all?[(me.box[0][0]+me.box[1][0])/2,(me.box[0][1]+me.box[1][1])/2]:rpPoint(me.S,me.u),e=me.map.queryTerrainElevation(at);
   if(e!=null&&isFinite(e))me.up=me.up==null||!me.play?e:me.up+(e-me.up)*.12;
-  const wide=all?(me.wide=me.wide||Math.min(17,me.map.cameraForBounds(me.box,{padding:50,maxZoom:17}).zoom-.3)):V[1];
+  const wide=all?(me.wide=me.wide||Math.min(17,me.map.cameraForBounds(me.box,{padding:me.map.getPadding().top?20:rpFitPad(),maxZoom:17}).zoom-.4)):V[1];
   const zoom=Math.max(12.5,Math.min(18.4,wide+me.near)),bearing=((all?0:me.bear)+me.turn)%360,want=Math.max(0,Math.min(75,V[2]+me.tip)),now=performance.now();
   if(!me.play||!me.tiltAt||now-me.tiltAt>200){me.tiltAt=now;me.tiltTo=rpTilt(me,at,me.up||0,want,zoom,bearing);}
   me.tilt=me.tilt==null||!me.play||me.finger?me.tiltTo:me.tilt+(me.tiltTo-me.tilt)*.05;
-  return {center:at,zoom:zoom,pitch:me.tilt,bearing:bearing,elevation:me.up||0};
+  return {center:at,zoom:zoom,pitch:me.tilt,bearing:bearing,elevation:me.up||0,padding:rpPad()};
 }
+// keep the action clear of the scoreboard and the view buttons
+function rpPad(){
+  const h=document.getElementById('rp-card');if(rp&&h)rp.pad=Math.max(rp.pad||0,Math.min(h.offsetHeight+16,260));    // only ever grows, so the view does not jump
+  return {top:rp&&rp.pad||0,bottom:60,left:0,right:0};}
+function rpFitPad(){return {top:rpPad().top+60,bottom:60,left:50,right:50};}
 function rpGlide(me,ms){
   if(!me.ready||!me.three)return; me.map.easeTo(Object.assign(rpCam(me),{duration:me.still?0:ms}));me.hold=performance.now()+(me.still?0:ms);
 }
@@ -5399,11 +5451,11 @@ function rpHands(me){
 // the lowest camera angle with no hill in the way
 function rpTilt(me,at,up,want,zoom,bearing){
   const rad=Math.PI/180,c=Math.cos(at[1]*rad),far=me.map.getContainer().clientHeight/2/Math.tan(18.4*rad)*40075016*c/(512*Math.pow(2,zoom)),b=(bearing+180)*rad;
-  for(let p=want;p>24;p-=8){
+  for(let p=want;p>24;p-=6){
     let ok=true;
-    for(let k=1;k<=14&&ok;k++){
-      const d=far*k/14,h=d*Math.sin(p*rad),e=me.map.queryTerrainElevation([at[0]+h*Math.sin(b)/(111320*c),at[1]+h*Math.cos(b)/111320]);
-      if(e!=null&&e>up+d*Math.cos(p*rad)-6)ok=false;
+    for(let k=1;k<=24&&ok;k++){
+      const d=far*k/24,h=d*Math.sin(p*rad),e=me.map.queryTerrainElevation([at[0]+h*Math.sin(b)/(111320*c),at[1]+h*Math.cos(b)/111320]);
+      if(e!=null&&e>up+d*Math.cos(p*rad)-Math.min(16,d*.1+3))ok=false;
     }
     if(ok)return p;
   }
@@ -5418,20 +5470,22 @@ function rpTint(me){
   else me.map.addLayer({id:'tint',type:'color-relief',source:'shade',paint:{'color-relief-color':c,'color-relief-opacity':.6}},'shade');
 }
 function rpDraw(){
-  const me=rp; if(!me)return; const S=me.S,r=me.r,i=Math.min(Math.floor(me.u),S.length-1),going=me.u>i,x=S[i],y=S[i+1],t=me.dragT!=null?me.dragT:rpTime(S,me.u)+(going?0:(x.to-x.from)*(me.dwell||0));
-  const key=i+(going?'>':'');
-  if(me.shown!==key){
-    me.shown=key;
-    const z=going?y:x,g=z.st.log,w=g.wx,up=g.elev!=null?g.elev:g.alt;
-    const bits=[up!=null?Math.round(up)+' m up':'',w&&w.temp!=null?Math.round(w.temp)+'°C':'',w&&w.wind!=null?w.windBand+' '+Math.round(w.wind)+'mph'+(w.dir!=null?' '+cardinal(w.dir):''):''].filter(Boolean).join(' · ');
-    const birds=(z.st.birds||[]).map(b=>b&&b.pres).filter(Boolean).join(' · ');
-    const upto=S.slice(0,i+1);
-    document.getElementById('rp-card').innerHTML=`<div class="rp-h"><h3>${going?'On to stand ':'Stand '}${z.n}</h3><span>${rpHm(z.from)}${rpHm(z.to)!==rpHm(z.from)?' to '+rpHm(z.to):''}</span></div>
-      <p>${esc(bits||'No height or weather saved')}${z.at?'':' · no place saved'}</p>${birds?`<p>${esc(birds)}</p>`:''}
-      <div class="rp-sc">${r.shooterIds.map(id=>{const a=rpScore(r,z.st,id),T=upto.reduce((o,k)=>{const q=rpScore(r,k.st,id);o.h+=q.h;o.n+=q.n;return o;},{h:0,n:0});
-        return `<div><span>${esc(shooter(id).name)}</span><b>${going?'–':a.h+'/'+a.n}</b><small>${T.h}/${T.n} so far</small></div>`;}).join('')}</div>`;
-    me.marks.forEach(m=>{const e=m.getElement(),at=z.at&&S[+e.dataset.i].at.join()===z.at.join();e.classList.toggle('on',!!at&&!going);e.style.zIndex=at?3:1;});
+  const me=rp; if(!me)return; const S=me.S,B=rpBoard(me),i=B.i,going=B.going,x=S[i],z=B.z,t=me.dragT!=null?me.dragT:rpTime(S,me.u)+(going?0:(x.to-x.from)*(me.dwell||0));
+  if(me.shown!==B.key){
+    me.shown=B.key;
+    document.getElementById('rp-card').innerHTML=`<div class="rp-h"><h3>${B.title}</h3><span>${rpHm(z.from)}${rpHm(z.to)!==rpHm(z.from)?' to '+rpHm(z.to):''}</span></div>
+      <p>${esc(B.bits)}${z.at?'':' · no place saved'}</p>${B.birds?`<p>${esc(B.birds)}</p>`:''}
+      ${rpRows(B).map(o=>`<div class="rp-row${o.mine?' me':''}"><em>${o.rank}</em><b>${esc(o.name)}</b>
+        <div class="rp-dots" role="img" aria-label="${o.o.p.slice(0,o.on).map(q=>q.r==='h'?'hit':'miss').join(', ')}">${o.o.p.map((q,k)=>`<i class="${k<o.on?q.r:''}${q.end?' e':''}"></i>`).join('')}</div>
+        <span>${going?'–':o.h+'/'+o.o.p.length}</span><strong>${o.H}<small>/${o.N}</small></strong></div>`).join('')}
+      ${B.line?`<p class="rp-l">${esc(B.line)}</p>`:''}`;
+    me.marks.forEach(m=>{const e=m.getElement(),k=+e.dataset.i,at=z.at&&S[k].at.join()===z.at.join();e.classList.toggle('on',!!at&&!going);e.style.zIndex=at?3:1;
+      e.lastChild.textContent=k<i||k===i&&B.part>=1?e.dataset.s:'';});       // no score until the replay gets there
   }
+  // one shout as each stand finishes
+  if(me.play&&!going&&B.part>=1&&me.cheered!==i){me.cheered=i;const c=rpCheer(B);if(c){me.pop={at:performance.now(),big:c.big,sub:c.sub};
+    const e=document.getElementById('rp-pop');e.innerHTML='<b>'+c.big+'</b>'+(c.sub?'<span>'+esc(c.sub)+'</span>':'');e.classList.remove('go');void e.offsetWidth;e.classList.add('go');}}
+  if(going||!me.play)me.cheered=null;
   document.getElementById('rp-t').value=t;document.getElementById('rp-t').setAttribute('aria-valuetext',rpHm(t));
   document.getElementById('rp-now').textContent=rpHm(t);
   document.getElementById('rp-play').textContent=me.play?'Pause':me.u>=S.length-1?'Play again':'Play';
@@ -5443,7 +5497,7 @@ function rpSpin(me){return me.three&&me.view==='orbit'&&!me.still;}
 function rpRun(){const me=rp;if(me&&(me.play||rpSpin(me))){cancelAnimationFrame(me.raf);me.last=0;me.raf=requestAnimationFrame(rpTick);}}
 function rpTick(now){
   const me=rp; if(!me||!(me.play||rpSpin(me)))return;
-  const dt=Math.min(now-(me.last||now),100);me.last=now;
+  const dt=Math.min(now-(me.last||now),250);me.last=now;
   const S=me.S,i=Math.floor(me.u);
   if(me.hold>now||!me.play){}                                        // let the move into 3D finish first
   else if(me.u===i&&(me.dwell||0)<1){me.dwell=Math.min(1,(me.dwell||0)+dt/(RP_DWELL*me.pace));if(i>=S.length-1&&me.dwell>=1)me.play=false;}
@@ -5491,39 +5545,47 @@ function rpShare(){
 function rpFit(c,t,w){t=String(t);if(c.measureText(t).width<=w)return t;while(t&&c.measureText(t+'…').width>w)t=t.slice(0,-1);return t+'…';}
 // one frame of the video. Called as the map finishes drawing, while its pixels are still there to copy.
 function rpFrame(me,c){
-  const src=me.map.getCanvas(),box=me.map.getContainer(),w=box.clientWidth,h=box.clientHeight,top=96,mh=880,F=(z,b)=>{c.font=b+' '+z+'px ui-sans-serif,system-ui,-apple-system,Roboto,sans-serif';};
-  const k=Math.max(RP_W/w,mh/h),ox=(RP_W-w*k)/2,oy=top+(mh-h*k)/2,r=me.r,S=me.S;
-  c.textBaseline='alphabetic';c.textAlign='left';
-  c.save();c.beginPath();c.rect(0,top,RP_W,mh);c.clip();c.drawImage(src,ox,oy,w*k,h*k);
-  const i=Math.min(Math.floor(me.u),S.length-1),going=me.u>i,z=going?S[i+1]:S[i];
-  const round=(x,y,a,b,q)=>{c.beginPath();if(c.roundRect)c.roundRect(x,y,a,b,q);else c.rect(x,y,a,b);};
+  const src=me.map.getCanvas(),box=me.map.getContainer(),w=box.clientWidth,h=box.clientHeight,F=(z,b)=>{c.font=b+' '+z+'px ui-sans-serif,system-ui,-apple-system,Roboto,sans-serif';};
+  const foot=70,mh=RP_H-foot,k=Math.max(RP_W/w,mh/h),ox=(RP_W-w*k)/2,oy=(mh-h*k)/2,r=me.r,S=me.S,B=rpBoard(me);
+  const round=(x,y,a,b,q)=>{c.beginPath();if(c.roundRect)c.roundRect(x,y,a,b,q);else c.rect(x,y,a,b);},say=(t,x,y,z,b,f,al)=>{F(z,b);c.fillStyle=f;c.textAlign=al||'left';c.fillText(t,x,y);};
+  c.textBaseline='alphabetic';c.globalAlpha=1;
+  c.save();c.beginPath();c.rect(0,0,RP_W,mh);c.clip();c.drawImage(src,ox,oy,w*k,h*k);
   me.marks.map(m=>({m:m,e:m.getElement(),p:me.map.project(m.getLngLat())})).sort((a,b)=>a.e.classList.contains('on')-b.e.classList.contains('on')||a.p.y-b.p.y).forEach(o=>{
     if(parseFloat(o.e.style.opacity||1)<.5)return;
     const x=ox+o.p.x*k,y=oy+o.p.y*k,t=[...o.e.children].map(q=>q.textContent),ph=t[1]?74:50;
     c.fillStyle=o.e.classList.contains('on')?'#b9470f':'#12161d';c.strokeStyle='#fff';c.lineWidth=4;round(x-32,y-ph,64,ph,16);c.fill();c.stroke();
-    c.fillStyle='#fff';c.textAlign='center';F(28,900);c.fillText(t[0],x,y-ph+34);if(t[1]){F(20,700);c.fillText(t[1],x,y-ph+60);}
+    say(t[0],x,y-ph+34,28,900,'#fff','center');if(t[1])say(t[1],x,y-ph+60,20,700,'#fff','center');
   });
-  if(going){const p=me.map.project(me.dot.getLngLat());c.beginPath();c.arc(ox+p.x*k,oy+p.y*k,15,0,7);c.fillStyle='#e8621d';c.fill();c.strokeStyle='#fff';c.lineWidth=5;c.stroke();}
+  if(B.going){const p=me.map.project(me.dot.getLngLat());c.beginPath();c.arc(ox+p.x*k,oy+p.y*k,15,0,7);c.fillStyle='#e8621d';c.fill();c.strokeStyle='#fff';c.lineWidth=5;c.stroke();}
   // the map makers' credit has to travel with the picture
-  c.textAlign='right';F(13,600);const cr='© OpenFreeMap © OpenMapTiles © OpenStreetMap · Terrain: Mapzen, © Environment Agency 2015',cw=c.measureText(cr).width;
-  c.fillStyle='rgba(255,255,255,.8)';c.fillRect(RP_W-cw-16,top+mh-26,cw+16,26);c.fillStyle='#12161d';c.fillText(cr,RP_W-8,top+mh-8);
+  const cr='© OpenFreeMap © OpenMapTiles © OpenStreetMap · Terrain: Mapzen, © Environment Agency 2015';F(13,600);const cw=c.measureText(cr).width;
+  c.fillStyle='rgba(255,255,255,.8)';c.fillRect(RP_W-cw-16,mh-24,cw+16,24);say(cr,RP_W-8,mh-7,13,600,'#12161d','right');
   c.restore();
-  c.fillStyle='#12161d';c.fillRect(0,0,RP_W,top);c.fillStyle='#fbf9f4';c.textAlign='left';F(34,900);c.fillText(rpFit(c,r.ground||'Round',480),28,46);
-  F(22,600);c.fillStyle='#aab4c0';c.fillText(r.date,28,78);c.textAlign='right';F(24,900);c.fillStyle='#ff8b47';c.fillText('CLAYSCORE',RP_W-28,58);
-  const y=top+mh;c.fillStyle='#fbf9f4';c.fillRect(0,y,RP_W,RP_H-y);c.textAlign='left';c.fillStyle='#12161d';F(40,900);c.fillText((going?'On to stand ':'Stand ')+z.n,28,y+54);
-  const T=t=>{c.textAlign='right';F(30,800);c.fillText(t,RP_W-28,y+52);};T(document.getElementById('rp-now').textContent);
-  c.textAlign='left';F(22,600);c.fillStyle='#59616e';c.fillText(rpFit(c,document.querySelector('#rp-card p').textContent,RP_W-56),28,y+88);
-  const ids=r.shooterIds.slice(0,6),cols=ids.length>3?3:ids.length,cw2=(RP_W-56-(cols-1)*12)/cols,two=ids.length>3,rh=two?72:120;
-  ids.forEach((id,n)=>{
-    const x=28+(n%cols)*(cw2+12),yy=y+108+Math.floor(n/cols)*(rh+8),a=rpScore(r,z.st,id),q=S.slice(0,i+1).reduce((o,e)=>{const v=rpScore(r,e.st,id);o.h+=v.h;o.n+=v.n;return o;},{h:0,n:0});
-    c.strokeStyle='#e2dbcc';c.lineWidth=2;round(x,yy,cw2,rh,14);c.stroke();
-    c.textAlign='left';c.fillStyle='#59616e';F(two?18:22,700);c.fillText(rpFit(c,shooter(id).name,cw2-28),x+14,yy+(two?26:32));
-    c.fillStyle='#12161d';F(two?28:40,900);c.fillText(going?'–':a.h+'/'+a.n,x+14,yy+(two?58:76));
-    c.fillStyle='#59616e';F(two?16:20,600);if(two){c.textAlign='right';c.fillText(q.h+'/'+q.n,x+cw2-14,yy+56);}else c.fillText(q.h+'/'+q.n+' so far',x+14,yy+106);
+  // scoreboard
+  const L=rpRows(B),rh=46,ph=170+(B.birds?28:0)+L.length*rh+(B.line?34:0)+8;
+  c.fillStyle='rgba(12,16,23,.66)';round(20,20,RP_W-40,ph,24);c.fill();c.strokeStyle='rgba(255,255,255,.18)';c.lineWidth=2;c.stroke();
+  say(rpFit((F(22,800),c),(r.ground||'Round')+' · '+r.date,440),44,58,22,800,'#c6ced8');say('CLAYSCORE',RP_W-44,58,22,900,'#ff8b47','right');
+  say(B.title,44,108,42,900,'#fff');say(document.getElementById('rp-now').textContent,RP_W-44,106,32,800,'#fff','right');
+  let y=142;F(22,600);say(rpFit(c,B.bits,RP_W-88),44,y,22,600,'#d5dbe3');if(B.birds){y+=28;F(22,600);say(rpFit(c,B.birds,RP_W-88),44,y,22,600,'#d5dbe3');}
+  y+=16;
+  L.forEach(o=>{
+    if(o.mine){c.fillStyle='rgba(232,98,29,.38)';round(32,y,RP_W-64,rh-4,12);c.fill();}
+    const by=y+30;say(o.rank,46,by,22,900,'#ffb48a');F(24,800);say(rpFit(c,o.name,170),76,by,24,800,'#fff');
+    const P=o.o.p,g=Math.min(22,240/Math.max(1,P.length));
+    P.forEach((e,j)=>{c.beginPath();c.arc(262+g*(j+.5),y+21,g*.34,0,7);if(j>=o.on){c.fillStyle='rgba(255,255,255,.25)';c.fill();}else if(e.r==='h'){c.fillStyle='#4fd08a';c.fill();}else{c.strokeStyle='#ff8577';c.lineWidth=Math.max(1.5,g*.14);c.stroke();}});
+    say(B.going?'–':o.h+'/'+P.length,582,by,24,800,'#fff','right');say(o.H+'/'+o.N,RP_W-46,by,24,900,'#fff','right');y+=rh;
   });
-  const t0=S[0].from,t1=Math.max(S[S.length-1].to,t0+1),px=t=>28+(RP_W-56)*(t-t0)/(t1-t0),ty=RP_H-22;
-  c.fillStyle='#e2dbcc';c.fillRect(28,ty,RP_W-56,8);c.fillStyle='#e8621d';S.forEach(e=>c.fillRect(px(e.from),ty,Math.max(5,px(e.to)-px(e.from)),8));
-  c.beginPath();c.arc(px(+document.getElementById('rp-t').value),ty+4,11,0,7);c.fillStyle='#12161d';c.fill();
+  if(B.line){F(20,600);say(rpFit(c,B.line,RP_W-88),44,y+22,20,600,'#d5dbe3');}
+  // the shout
+  const age=me.pop&&me.play?(performance.now()-me.pop.at)/1300:1;
+  if(age<1){
+    const z=age<.15?.6+age/.15*.5:1.1-Math.min(.1,(age-.15)*.5);c.save();c.globalAlpha=age>.7?(1-age)/.3:1;c.translate(RP_W/2,mh*.76);c.scale(z,z);
+    c.lineJoin='round';c.strokeStyle='rgba(12,16,23,.8)';F(120,900);c.textAlign='center';c.lineWidth=16;c.strokeText(me.pop.big,0,0);say(me.pop.big,0,0,120,900,'#fff','center');
+    if(me.pop.sub){F(48,900);c.lineWidth=12;c.strokeText(me.pop.sub,0,62);say(me.pop.sub,0,62,48,900,'#ffa35f','center');}c.restore();
+  }
+  const t0=S[0].from,t1=Math.max(S[S.length-1].to,t0+1),px=t=>28+(RP_W-56)*(t-t0)/(t1-t0),ty=mh+31;
+  c.fillStyle='#12161d';c.fillRect(0,mh,RP_W,foot);c.fillStyle='#3a4554';c.fillRect(28,ty,RP_W-56,8);c.fillStyle='#e8621d';S.forEach(e=>c.fillRect(px(e.from),ty,Math.max(5,px(e.to)-px(e.from)),8));
+  c.beginPath();c.arc(px(+document.getElementById('rp-t').value),ty+4,12,0,7);c.fillStyle='#fff';c.fill();
 }
 function rpCanvas(){const v=document.createElement('canvas');v.width=RP_W;v.height=RP_H;return v;}
 function rpSettled(me,ms){return new Promise(ok=>{let t=setTimeout(ok,ms);me.map.once('idle',()=>{clearTimeout(t);ok();});me.map.triggerRepaint();});}
@@ -5548,7 +5610,7 @@ async function rpRecord(){
   m.onstop=()=>{if(me.rec!==R||rp!==me)return;const t=kind.split(';')[0],b=new Blob(R.parts,{type:t});rpHalt(me);
     if(!b.size){rpFail(me,'Nothing was recorded.');return;}rpReady(me,b,rpName(me,/mp4/.test(t)?'mp4':'webm'));};
   m.start(1000);
-  me.u=0;me.dwell=0;me.dragT=null;me.play=true;rpRun();
+  me.u=0;me.dwell=0;me.dragT=null;me.cheered=null;me.pop=null;me.play=true;rpRun();
   R.poll=setInterval(()=>{
     if(document.hidden){rpFail(me,'The screen was switched off or another app was opened.');return;}
     const f=(Math.floor(me.u)*(RP_DWELL+RP_MOVE)+(me.u%1?RP_DWELL+me.u%1*RP_MOVE:(me.dwell||0)*RP_DWELL))/all,e=document.getElementById('rp-bar');if(e)e.style.width=Math.min(100,f*100)+'%';

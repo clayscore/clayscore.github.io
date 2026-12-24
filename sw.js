@@ -1,4 +1,4 @@
-const CACHE_NAME = 'clayscore-v53';
+const CACHE_NAME = 'clayscore-v54';
 // the menu card and voice readers are filled by the page and kept across releases
 const OCR_CACHE = 'clayscore-ocr-v1';
 // v2 has no CSS/icon/JS framework dependencies - the only external asset is
