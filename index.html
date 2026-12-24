@@ -64,6 +64,8 @@ body.dark{
 #rp-views:not([style*=none])~*,.rp-map:has(#rp-views:not([style*=none])) .maplibregl-ctrl-bottom-right{bottom:58px}
 #rp-map{touch-action:none}
 .rp-out{position:absolute;left:0;right:0;bottom:0;z-index:5;background:var(--paper);padding:18px 16px calc(16px + var(--safe-b));border-radius:16px 16px 0 0;box-shadow:0 -6px 24px rgba(0,0,0,.35)}
+.rp-kinds{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.rp-kinds button{display:block;text-align:left;border:2px solid var(--rule);border-radius:12px;padding:8px;color:var(--ink)}.rp-kinds [aria-pressed=true]{border-color:var(--clay)}
+.rp-kinds i{display:block;height:34px;border-radius:7px;margin-bottom:6px}.rp-kinds b{display:block;font-size:14px}.rp-kinds span{font-size:12px;color:var(--muted)}
 .rp-out h3{font-size:19px;font-weight:900}.rp-out p{font-size:13px;color:var(--muted);margin:6px 0 14px}.rp-out .btn{margin-bottom:8px}
 .rp-bar{height:8px;border-radius:4px;background:var(--rule);overflow:hidden;margin-bottom:14px}.rp-bar i{display:block;height:100%;width:0;background:var(--clay)}
 .rp-map .maplibregl-ctrl-attrib{font-size:10px;line-height:15px}
@@ -257,7 +259,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v55';
+var APP_VERSION='v56';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -1536,6 +1538,8 @@ function roundSheet(id){
     <p class="tiny" style="margin-bottom:10px">An image for the group chat.</p>
     <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet();shareSquad('${id}')">Show QR code</button>
     <p class="tiny" style="margin-bottom:10px">Others scan it in Clayscore and the round joins their stats too. No account or signal needed.</p>
+    ${canGrow(r)&&r.shooterIds.some(x=>shotCount(r,x))?`<button class="btn ghost" style="margin-bottom:8px" onclick="reopenRound('${id}')">Shoot another stand</button>
+    <p class="tiny" style="margin-bottom:10px">Opens this round again with a stand added at the end.</p>`:''}
     <button class="btn ghost" onclick="closeSheet()">Close</button>`);
 }
 // Saves as you type without redrawing, so the keyboard keeps its place.
@@ -2666,12 +2670,31 @@ async function earStart(){
     me.state='on';earWake();earBar();
   }catch(e){earStop();notice('Could not start listening','Something on this phone stopped it. You can keep scoring with the buttons.');}
 }
+/* A referee calls "kill" or "miss" on its own. The same words inside a sentence
+   ("I missed that last one") are people talking, so speech is split wherever it
+   pauses and a stretch with more than a scrap of other talking in it is ignored.
+   Speech can run on from one result to the next, so the last stretch is kept. */
+var EAR_PAUSE=.4,EAR_CHAT=.3;
 function earHeard(list){
-  for(let i=0;i<list.length;i++){
-    const w=list[i]; if(w.conf<.6)continue;
-    if(w.word==='no'&&list[i+1]&&list[i+1].word==='bird'){earWord(w.start,'n');i++;}
-    else if(EAR_WORDS[w.word])earWord(w.start,EAR_WORDS[w.word]);
-  }
+  const runs=[]; let prev=ear.said;
+  list.forEach(w=>{
+    if(prev&&w.start-prev.end<EAR_PAUSE){if(!runs.length)runs.push({w:[],talk:prev.talk,n:prev.n});}
+    else runs.push({w:[],talk:0,n:0});
+    const g=runs[runs.length-1];g.w.push(w);
+    const l=g.w.length,nb=w.word==='bird'&&l>1&&g.w[l-2].word==='no';
+    if(nb)g.talk-=g.w[l-2].end-g.w[l-2].start;                    // "no bird" is a call, not talking
+    else if(EAR_WORDS[w.word])g.n++;
+    else g.talk+=w.end-w.start;
+    prev=ear.said={end:w.end,talk:g.talk,n:g.n};
+  });
+  runs.forEach(g=>{
+    if(g.talk>EAR_CHAT||g.n>2)return;
+    g.w.forEach((w,i)=>{
+      if(w.conf<.6)return;
+      if(w.word==='no'&&g.w[i+1]&&g.w[i+1].word==='bird')earWord(w.start,'n');
+      else if(EAR_WORDS[w.word])earWord(w.start,EAR_WORDS[w.word]);
+    });
+  });
   ear.talk=false;
 }
 async function earWake(){try{if(navigator.wakeLock&&ear)ear.wake=await navigator.wakeLock.request('screen');}catch(e){}}
@@ -2844,7 +2867,38 @@ function setChoke(c){
   const r=db.live,st=r.stands[r.activeStand];
   st.choke=c||null;saveRound(r);standSheet();render();
 }
-function addStand(){const r=db.live;
+/* The round ends for a shooter at their target count, so when the course changes
+   length the count has to change with it. Anyone set to shoot fewer than the
+   full course keeps their own figure. */
+function resize(r,change){
+  const total=()=>r.stands.reduce((a,s)=>a+s.slots.length,0),was=total();
+  change();
+  const now=total();
+  if(r.limits)r.shooterIds.forEach(id=>{if(r.limits[id]===was)r.limits[id]=now;});
+}
+// stands can be added to any round that walks a course
+function canGrow(r){return (r.discipline||'sporting')==='sporting'||isSuperSporting(r);}
+// everyone has finished, and wants another stand
+function moreStand(){
+  const r=db.live; if(!r)return;
+  addStand(true);
+  const st=r.stands[r.stands.length-1];
+  if(r.limits&&!isSuperSporting(r))r.shooterIds.forEach(id=>{r.limits[id]=shotCount(r,id)+st.slots.length;});
+  r.activeStand=r.stands.length-1;r.activeShooter=sportingOrder(r)[0];r.lastMiss=null;
+  saveRound(r);db.view='capture';render();
+}
+// a saved round, opened again to shoot more stands
+function reopenRound(id){
+  const i=db.rounds.findIndex(x=>x.id===id),r=db.rounds[i]; if(!r)return;
+  if(db.live){notice('You have a round in progress','Finish or discard it first, then add to this one.');return;}
+  if(r.countedShots){                             // they are counted again when it is saved
+    const g=gunById(r.gunId),m=me();
+    if(g&&m)g.shots=Math.max(0,(g.shots||0)-shotCount(r,m.id));
+    r.countedShots=false;
+  }
+  db.rounds.splice(i,1);db.live=r;closeSheet();moreStand();
+}
+function addStand(quiet){const r=db.live;resize(r,()=>{
   if(isSuperSporting(r)){
     r.stands.push(makeSSStand(r.stands.length,r.stands[0]?ssTraps(r.stands[0]).length:SS_MIN_TRAPS));
   }else{
@@ -2855,19 +2909,23 @@ function addStand(){const r=db.live;
     if(prev&&prev.throwType)ns.throwType=prev.throwType;
     r.stands.push(ns);
   }
+  });
+  if(quiet===true)return;
   saveRound(r);closeSheet();render();}
-function addTarget(){const r=db.live;r.stands[r.activeStand].slots.push({id:newId(),pres:null,dist:null});saveRound(r);standSheet();render();}
+function addTarget(){const r=db.live;resize(r,()=>r.stands[r.activeStand].slots.push({id:newId(),pres:null,dist:null}));saveRound(r);standSheet();render();}
 /* Set a stand's target count outright. Growing just appends; shrinking removes
    the surplus slots AND their scores, since a score against a target that no
    longer exists would sit in the data forever, counted but unreachable. */
 function setStandTargets(n){
   const r=db.live,st=r.stands[r.activeStand];
   n=Math.max(1,Math.min(n,LETTER.length));
+  resize(r,()=>{
   while(st.slots.length<n)st.slots.push({id:newId(),pres:null,dist:null});
   if(st.slots.length>n){
     const gone=st.slots.splice(n);
     gone.forEach(sl=>r.shooterIds.forEach(id=>{if(r.scores[id])delete r.scores[id][sl.id];}));
   }
+  });
   if(standCycle(st)>st.slots.length)st.cycle=st.slots.length;
   st.editBird=null;
   saveRound(r);standSheet();render();
@@ -2877,7 +2935,7 @@ function dropStand(){
   if(r.stands.length<2){closeSheet();notice('Cannot remove','A round needs at least one stand.');return;}
   const st=r.stands[r.activeStand];
   st.slots.forEach(sl=>r.shooterIds.forEach(id=>{if(r.scores[id])delete r.scores[id][sl.id];}));
-  r.stands.splice(r.activeStand,1);
+  resize(r,()=>r.stands.splice(r.activeStand,1));
   r.activeStand=Math.min(r.activeStand,r.stands.length-1);
   saveRound(r);closeSheet();render();
 }
@@ -2931,6 +2989,7 @@ function vRoundDone(){
     ${r.sync?livePanel(r):''}
     <div style="margin-top:16px">${placeQ(r)}</div>
     <button class="btn clay" onclick="finishRound()">Save round</button>
+    ${canGrow(r)?`<button class="btn ghost" style="margin-top:8px" onclick="moreStand()">Shoot another stand</button>`:''}
   </div>
   ${renderScoreboard(r,{title:'Final standings',final:true})}`;
 }
@@ -3980,11 +4039,35 @@ function practicePlan(shots,base){
    SHARE CARD - a round summary worth actually sending to the squad WhatsApp.
    Rendered off-screen at fixed width so it looks the same on every phone.
 ============================================================================= */
+/* The competition card: a row for each stand, a column for each shooter, best
+   score first. Filled is a hit, an open ring is a miss. Four shooters fit across,
+   so a bigger squad carries on underneath. */
+function shareGrid(r,all){
+  const line='border-top:1px solid #2b3542',num='font-variant-numeric:tabular-nums;font-weight:900';
+  const place=o=>all.findIndex(q=>q.hit===o.hit&&q.pct===o.pct)+1;
+  let out='';
+  for(let k=0;k<all.length;k+=4){
+    const P=all.slice(k,k+4),w=Math.floor(412/P.length);
+    const row=(a,cells,x)=>`<div style="display:flex;align-items:center;${line};${x||''}"><div style="width:60px;flex:none;font-size:13px;font-weight:800;color:#8b97a6">${a}</div>${cells}</div>`;
+    const cell=(h,x)=>`<div style="width:${w}px;flex:none;box-sizing:border-box;padding:8px 4px;text-align:center;${x||''}">${h}</div>`;
+    out+=`<div style="margin-top:${k?20:0}px">`+row('',P.map((o,i)=>cell(`<div style="font-size:11px;font-weight:900;color:${place(o)===1?'#d4a017':'#8b97a6'}">${all.length>1?ordinal(place(o)):''}</div><div style="font-size:14px;line-height:17px;font-weight:900;overflow-wrap:anywhere">${esc(o.n)}</div>`)).join(''),'border-top:0;align-items:flex-end')
+      +r.stands.map((st,i)=>{
+        const got=P.map(o=>st.slots.map(q=>((r.scores[o.id]||{})[q.id]||{}).r).filter(Boolean));
+        if(!all.some(o=>st.slots.some(q=>((r.scores[o.id]||{})[q.id]||{}).r)))return '';
+        return row('Stand '+(i+1),got.map(g=>{
+          const h=g.filter(x=>x==='h').length,full=g.length&&h===g.length;
+          return cell(g.length?`<div style="font-size:16px;${num};color:${full?'#4fd08a':'#fff'}">${h}/${g.length}</div><div style="font-size:0;line-height:0;margin-top:5px">${g.map(x=>`<span style="display:inline-block;box-sizing:border-box;width:9px;height:9px;border-radius:9px;margin:1.5px;border:2px solid ${x==='h'?'#4fd08a':'#ff8577'};background:${x==='h'?'#4fd08a':'#12161d'}"></span>`).join('')}</div>`:'<div style="color:#8b97a6">–</div>');
+        }).join(''));}).join('')
+      +row('<span style="color:#fff">Total</span>',P.map(o=>cell(`<div style="font-size:21px;${num};color:#ff8b47">${o.hit}/${o.shot}</div><div style="font-size:12px;font-weight:800;color:#8b97a6">${o.pct}%</div>`)).join(''),'border-top:2px solid #8b97a6')+'</div>';
+  }
+  return out;
+}
+function ordinal(n){return n+(n%100>10&&n%100<14?'th':['th','st','nd','rd'][n%10]||'th');}
 function shareRound(id){
   const r=db.rounds.find(x=>x.id===id); const s=me(); if(!r||!s)return;
   const st=roundStats(r,s.id);
-  const others=r.shooterIds.filter(i=>i!==s.id).map(i=>({n:shooter(i).name,...roundStats(r,i)})).filter(o=>o.shot);
-  const all=[{n:s.name,...st},...others].sort((a,b)=>b.pct-a.pct);
+  const others=r.shooterIds.filter(i=>i!==s.id).map(i=>({id:i,n:shooter(i).name,...roundStats(r,i)})).filter(o=>o.shot);
+  const all=[...(st.shot||!others.length?[{id:s.id,n:s.name,...st}]:[]),...others].sort((a,b)=>b.pct-a.pct);
   document.getElementById('sharecard').innerHTML=`
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:22px">
       <svg width="30" height="30" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="none" stroke="#e8621d" stroke-width="2.5"/><ellipse cx="20" cy="20" rx="12" ry="5" fill="#e8621d"/><circle cx="20" cy="20" r="3" fill="#12161d"/></svg>
@@ -4000,13 +4083,8 @@ function shareRound(id){
         <div style="font-size:11px;letter-spacing:.12em;color:#8b97a6;font-weight:800;text-transform:uppercase">${esc(s.name)}</div>
       </div>
     </div>
-    ${all.length>1?`<div style="border-top:1px solid #2b3542;padding-top:14px">
-      ${all.map((o,i)=>`<div style="display:flex;align-items:center;gap:12px;padding:7px 0">
-        <div style="width:22px;font-size:13px;font-weight:900;color:${i===0?'#d4a017':'#6b7787'}">${i+1}</div>
-        <div style="flex:1;font-size:15px;font-weight:800">${esc(o.n)}</div>
-        <div style="font-size:15px;font-weight:900;font-variant-numeric:tabular-nums">${o.hit}/${o.shot}</div>
-      </div>`).join('')}</div>`:''}
-    <div style="margin-top:24px;font-size:11px;color:#4e5966;letter-spacing:.1em;text-transform:uppercase;font-weight:800">${r.stands.length} stands · English Sporting${(()=>{const c=conditionsText(r);return c?' · '+esc(c):''})()}</div>`;
+    ${shareGrid(r,all)}
+    <div style="margin-top:22px;font-size:11px;color:#8b97a6;letter-spacing:.1em;text-transform:uppercase;font-weight:800">${r.stands.length} stand${r.stands.length===1?'':'s'} · ${esc((DISCIPLINES[r.discipline||'sporting']||DISCIPLINES.sporting).name)}${(()=>{const c=conditionsText(r);return c?' · '+esc(c):''})()}</div>`;
   const node=document.getElementById('sharecard');
   if(typeof html2canvas!=='function'){notice('Share unavailable','The image library did not load. It needs one online visit to cache, after that sharing works offline.');return;}
   html2canvas(node,{backgroundColor:'#12161d',scale:2}).then(cv=>{
@@ -5386,7 +5464,7 @@ async function replayOpen(id){
   const el=document.createElement('div');el.id='replay';el.setAttribute('role','dialog');el.setAttribute('aria-label','Replay of the day');
   el.innerHTML=`<div class="rp-top"><div style="flex:1;min-width:0"><b>${esc(r.ground||'Round')}</b><span>${esc(r.date)}</span></div>
       <div class="rp-seg" role="group" aria-label="View"><button id="rp-2d" aria-pressed="true" onclick="rpView(false)">Map</button><button id="rp-3d" aria-pressed="false" onclick="rpView(true)">3D</button></div>
-      <button class="rp-share" onclick="rpShare()">Share</button>
+      <button class="rp-share" onclick="rpKinds()">Style</button><button class="rp-share" onclick="rpShare()">Share</button>
       <button class="rp-x" onclick="replayClose()" aria-label="Close">&#10005;</button></div>
     <div class="rp-map"><div id="rp-map"></div><div id="rp-card" class="rp-hud"></div><div id="rp-pop" class="rp-pop" aria-hidden="true"></div><div id="rp-msg" class="rp-msg" aria-live="polite">Loading the map…</div>
       <div id="rp-views" class="rp-views" style="display:none"><div role="group" aria-label="Camera">${Object.keys(RP_VIEWS).map(k=>`<button data-v="${k}" aria-pressed="${k==='behind'}" onclick="rpLook('${k}')">${RP_VIEWS[k][0]}</button>`).join('')}</div>
@@ -5398,6 +5476,7 @@ async function replayOpen(id){
       <div class="row"><button class="btn ghost" style="flex:1" onclick="rpStep(-1)">Back</button><button class="btn clay" style="flex:1.4" id="rp-play" onclick="rpPlay()">Play</button><button class="btn ghost" style="flex:1" onclick="rpStep(1)">Next</button></div><p id="rp-note" class="rp-note"></p></div><div id="rp-out" class="rp-out" style="display:none"></div>`;
   document.body.appendChild(el);
   me.key=e=>{if(e.key==='Escape')replayClose();};document.addEventListener('keydown',me.key);
+  me.eye=()=>rpEye(me);document.addEventListener('visibilitychange',me.eye);
   el.querySelector('.rp-x').focus();
   rpDraw();
   try{
@@ -5408,30 +5487,59 @@ async function replayOpen(id){
 }
 function replayClose(){
   const me=rp; if(!me)return; rp=null;
-  cancelAnimationFrame(me.raf);document.removeEventListener('keydown',me.key);
+  cancelAnimationFrame(me.raf);document.removeEventListener('keydown',me.key);document.removeEventListener('visibilitychange',me.eye);
   rpHalt(me);if(me.file)URL.revokeObjectURL(me.file.url);
+  rpAwake(me);
   try{if(me.map)me.map.remove();}catch(e){}
   const el=document.getElementById('replay');if(el)el.remove();
 }
 function rpSay(me,t){const e=document.getElementById('rp-msg');if(rp===me&&e){e.textContent=t;e.style.display=t?'':'none';}}
+/* Every map type is the same map data in different colours, so changing type
+   needs no new service, no key and no extra credit. */
+var RP_MAPS={
+  country:{name:'Countryside',about:'Woods, fields and tracks',land:'#dfe5cf',grass:'#cfdcb4',farm:'#e8e6cb',wood:'#a3bf8c',water:'#8fb9d3',track:'#a08f6c',road:'#ffffff',house:'#b9b0a2',walk:'#12161d',
+    dark:'#4a5a44',lit:'#fffdf2',edge:'#7c8a6c',flat:.55,tall:.8,sky:'#8fb7d9',far:'#dfe9ee',tint:['#8fb07c','#bccb93','#ddd2a0','#c7a878'],see:.6},
+  relief:{name:'Relief',about:'Height in colour, low to high',land:'#e9e4d2',water:'#6fa9cc',track:'#6d5a3c',road:'#fffaf0',house:'#8d8170',walk:'#12161d',
+    dark:'#3b3328',lit:'#ffffff',edge:'#6b5d47',flat:.85,tall:1,sky:'#9cc3e0',far:'#eef2f2',tint:['#3f8f5b','#d6d977','#e0914a','#9a4a2c'],see:.8,both:true},
+  plain:{name:'Plain',about:'Pale, so the pins stand out',land:'#f3f2ee',grass:'#eeeee6',farm:'#f3f2ee',wood:'#dfe4d8',water:'#c9d9e2',track:'#c4beb0',road:'#ffffff',house:'#d9d5cc',walk:'#12161d',
+    dark:'#8b8f95',lit:'#ffffff',edge:'#b4b6b8',flat:.35,tall:.6,sky:'#d7e2ea',far:'#f3f5f6',see:0},
+  night:{name:'Night',about:'Dark, with lit paths',land:'#1b2430',grass:'#1f2b33',farm:'#222c36',wood:'#1c3a30',water:'#16507a',track:'#8a7a58',road:'#55657a',house:'#4a5563',walk:'#ffb48a',
+    dark:'#05080c',lit:'#6d86a6',edge:'#0c1218',flat:.6,tall:.85,sky:'#0a1020',far:'#25324a',tint:['#16302c','#25443a','#4a4a38','#6a553c'],see:.5}
+};
+function rpMapKind(){return RP_MAPS[db.rpMap]?db.rpMap:'country';}
+function rpSky(K){return {'sky-color':K.sky,'horizon-color':K.far,'fog-color':K.far,'sky-horizon-blend':.6,'horizon-fog-blend':.6,'fog-ground-blend':.85};}
 function rpStyle(){
-  const src='base',L=(id,layer,type,paint,x)=>Object.assign({id:id,type:type,source:src,'source-layer':layer,paint:paint},x||{});
+  const src='base',K=RP_MAPS[rpMapKind()],L=(id,layer,type,paint,x)=>Object.assign({id:id,type:type,source:src,'source-layer':layer,paint:paint},x||{});
   const cls=(...c)=>({filter:['match',['get','class'],c,true,false]}),wide=(a,b)=>['interpolate',['exponential',1.5],['zoom'],13,a,18,b];
+  const ground=(id,c)=>L(id,'landcover','fill',{'fill-color':K[id]||K.land,'fill-opacity':K[id]?1:0},cls(c));
   return {version:8,sources:{
       dem:{type:'raster-dem',tiles:[RP_DEM],encoding:'terrarium',tileSize:256,maxzoom:15},
       shade:{type:'raster-dem',tiles:[RP_DEM],encoding:'terrarium',tileSize:256,maxzoom:15,attribution:'Terrain: Mapzen, © Environment Agency 2015'},
       base:{type:'vector',url:RP_BASE,attribution:'OpenFreeMap © OpenMapTiles, data from OpenStreetMap'}},
-    sky:{'sky-color':'#8fb7d9','horizon-color':'#dfe9ee','fog-color':'#dfe9ee','sky-horizon-blend':.6,'horizon-fog-blend':.6,'fog-ground-blend':.85},
-    layers:[{id:'land',type:'background',paint:{'background-color':'#dfe5cf'}},
-      L('grass','landcover','fill',{'fill-color':'#cfdcb4'},cls('grass')),
-      L('farm','landcover','fill',{'fill-color':'#e8e6cb'},cls('farmland')),
-      L('wood','landcover','fill',{'fill-color':'#a3bf8c'},cls('wood')),
-      {id:'shade',type:'hillshade',source:'shade',paint:{'hillshade-exaggeration':.55,'hillshade-shadow-color':'#4a5a44','hillshade-highlight-color':'#fffdf2','hillshade-accent-color':'#7c8a6c'}},
-      L('water','water','fill',{'fill-color':'#8fb9d3'}),L('stream','waterway','line',{'line-color':'#8fb9d3','line-width':wide(1,5)}),
-      L('track','transportation','line',{'line-color':'#a08f6c','line-width':wide(1,4),'line-dasharray':[3,1.5]},cls('path','track')),
-      L('road','transportation','line',{'line-color':'#ffffff','line-width':wide(2,14)},cls('service','minor','tertiary','secondary','primary','trunk','motorway')),
-      L('house','building','fill',{'fill-color':'#b9b0a2'}),
+    sky:rpSky(K),
+    layers:[{id:'land',type:'background',paint:{'background-color':K.land}},
+      ground('grass','grass'),ground('farm','farmland'),ground('wood','wood'),
+      {id:'shade',type:'hillshade',source:'shade',paint:{'hillshade-exaggeration':rp&&rp.three?K.tall:K.flat,'hillshade-shadow-color':K.dark,'hillshade-highlight-color':K.lit,'hillshade-accent-color':K.edge}},
+      L('water','water','fill',{'fill-color':K.water}),L('stream','waterway','line',{'line-color':K.water,'line-width':wide(1,5)}),
+      L('track','transportation','line',{'line-color':K.track,'line-width':wide(1,4),'line-dasharray':[3,1.5]},cls('path','track')),
+      L('road','transportation','line',{'line-color':K.road,'line-width':wide(2,14)},cls('service','minor','tertiary','secondary','primary','trunk','motorway')),
+      L('house','building','fill',{'fill-color':K.house}),
       ]};
+}
+function rpKinds(){
+  const me=rp; if(!me||me.rec)return; const on=rpMapKind();
+  rpOut(`<h3>Map style</h3><div class="rp-kinds" role="group" aria-label="Map style">${Object.keys(RP_MAPS).map(k=>{const K=RP_MAPS[k];
+    return `<button aria-pressed="${k===on}" onclick="rpKindSet('${k}')"><i style="background:linear-gradient(135deg,${(K.tint||[K.land,K.wood,K.water]).join(',')})"></i><b>${K.name}</b><span>${K.about}</span></button>`;}).join('')}</div>
+    <button class="btn ghost" onclick="rpOut('')">Done</button>`);
+}
+function rpKindSet(k){
+  const me=rp; if(!me||me.rec||!RP_MAPS[k])return; db.rpMap=k;save();rpKinds();rpPaint(me);
+}
+function rpPaint(me){
+  if(!me.ready)return; const K=RP_MAPS[rpMapKind()],m=me.map;
+  rpStyle().layers.forEach(l=>Object.keys(l.paint).forEach(p=>m.setPaintProperty(l.id,p,l.paint[p])));
+  m.setSky(rpSky(K));m.getContainer().style.background=K.far;m.setPaintProperty('walk','line-color',K.walk);
+  rpTint(me);m.triggerRepaint();
 }
 function rpMap(me,M){
   const P=me.S.map(x=>x.at).filter(Boolean),B=P.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);
@@ -5447,6 +5555,7 @@ function rpMap(me,M){
     map.addSource('walk',{type:'geojson',data:{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:P.length>1?P:[P[0],P[0]]}}});
     map.addLayer({id:'walk',type:'line',source:'walk',paint:{'line-color':'#12161d','line-width':2.5,'line-dasharray':[1.5,2]}});
     rpHands(me);
+    rpPaint(me);
     if(me.three)rpView(true); else rpDraw();
   });
   const mine=rpMine(me.r);
@@ -5468,7 +5577,7 @@ function rpView(three){
     me.map.setCenterClampedToGround(!three);
     me.map.setTerrain(three?{source:'dem',exaggeration:RP_TALL}:null);me.up=null;
     if(three)me.map.once('idle',()=>{if(rp===me&&me.three){rpTint(me);me.map.triggerRepaint();if(!me.play)rpDraw();}});
-    me.map.setPaintProperty('shade','hillshade-exaggeration',three?.8:.55);
+    const K=RP_MAPS[rpMapKind()];me.map.setPaintProperty('shade','hillshade-exaggeration',three?K.tall:K.flat);rpTint(me);
     if(!three){me.map.setPadding({top:0,bottom:0,left:0,right:0});me.map.fitBounds(me.box,{padding:rpFitPad(),maxZoom:17,pitch:0,bearing:0,duration:me.still?0:900});}
     else{me.bear=rpAim(me);me.turn=me.tip=me.near=0;rpGlide(me,1400);}
     ['dragPan','dragRotate','touchZoomRotate','touchPitch','scrollZoom','doubleClickZoom','keyboard'].forEach(k=>me.map[k]&&me.map[k][three?'disable':'enable']());
@@ -5540,14 +5649,40 @@ function rpTilt(me,at,up,want,zoom,bearing){
 }
 // tint the ground from low to high across the heights around the stands
 function rpTint(me){
-  const h=[];me.S.forEach(x=>{if(!x.at)return;for(const d of [-.004,0,.004])for(const q of [-.0025,0,.0025]){const e=me.map.queryTerrainElevation([x.at[0]+d,x.at[1]+q]);if(e!=null&&isFinite(e))h.push(e/RP_TALL);}});
-  if(h.length<5)return; const lo=Math.min(...h),hi=Math.max(...h,lo+12),v=k=>lo+(hi-lo)*k;
-  const c=['interpolate',['linear'],['elevation'],v(0),'#8fb07c',v(.35),'#bccb93',v(.7),'#ddd2a0',v(1),'#c7a878'];
-  if(me.map.getLayer('tint'))me.map.setPaintProperty('tint','color-relief-color',c);
-  else me.map.addLayer({id:'tint',type:'color-relief',source:'shade',paint:{'color-relief-color':c,'color-relief-opacity':.6}},'shade');
+  const K=RP_MAPS[rpMapKind()],on=K.tint&&(me.three||K.both),h=[];
+  if(!on){if(me.map.getLayer('tint'))me.map.setPaintProperty('tint','color-relief-opacity',0);return;}
+  if(me.map.getTerrain())me.S.forEach(x=>{if(!x.at)return;for(const d of [-.004,0,.004])for(const q of [-.0025,0,.0025]){const e=me.map.queryTerrainElevation([x.at[0]+d,x.at[1]+q]);if(e!=null&&isFinite(e))h.push(e/RP_TALL);}});
+  if(h.length>=5)me.span=[Math.min(...h),Math.max(...h)];
+  // the flat map can't be asked for heights, so use the ones saved with the stands
+  const g=me.S.map(x=>x.st.log&&x.st.log.elev).filter(e=>e!=null&&isFinite(e)),z=me.span||(g.length?[Math.min(...g)-15,Math.max(...g)+15]:[0,250]);
+  const lo=z[0],hi=Math.max(z[1],lo+12),v=k=>lo+(hi-lo)*k,T=K.tint;
+  const c=['interpolate',['linear'],['elevation'],v(0),T[0],v(.35),T[1],v(.7),T[2],v(1),T[3]];
+  if(!me.map.getLayer('tint'))me.map.addLayer({id:'tint',type:'color-relief',source:'shade',paint:{'color-relief-color':c,'color-relief-opacity':K.see}},'shade');
+  else{me.map.setPaintProperty('tint','color-relief-color',c);me.map.setPaintProperty('tint','color-relief-opacity',K.see);}
+}
+/* Keeps the screen from sleeping while the replay plays or a video is made. The
+   phone lets go of this by itself whenever the page is hidden. */
+async function rpAwake(me){
+  const want=rp===me&&!!(me.play||me.rec)&&!document.hidden;
+  if(!navigator.wakeLock||me.waking||want===!!me.wake)return;
+  if(!want){const w=me.wake;me.wake=null;w.release().catch(()=>{});return;}
+  me.waking=true;
+  try{const w=me.wake=await navigator.wakeLock.request('screen');w.addEventListener('release',()=>{if(me.wake===w)me.wake=null;});}
+  catch(e){me.waking=false;return;}
+  me.waking=false;rpAwake(me);
+}
+// the screen went off or another app was opened: a video waits, then carries on
+function rpEye(me){
+  const R=me.rec,m=R&&R.m;
+  if(document.hidden){if(m&&m.state==='recording'&&!R.end){R.held=me.play;me.play=false;try{m.pause();}catch(e){}}}
+  else if(m&&m.state==='paused'){
+    me.map.triggerRepaint();
+    setTimeout(()=>{if(me.rec!==R||rp!==me||document.hidden||m.state!=='paused')return;try{m.resume();}catch(e){rpFail(me,'The phone stopped the recording.');return;}me.play=R.held;rpRun();rpAwake(me);},400);
+  }
+  rpAwake(me);
 }
 function rpDraw(){
-  const me=rp; if(!me)return; const S=me.S,B=rpBoard(me),i=B.i,going=B.going,x=S[i],z=B.z,t=me.dragT!=null?me.dragT:rpTime(S,me.u)+(going?0:(x.to-x.from)*(me.dwell||0));
+  const me=rp; if(!me)return; rpAwake(me); const S=me.S,B=rpBoard(me),i=B.i,going=B.going,x=S[i],z=B.z,t=me.dragT!=null?me.dragT:rpTime(S,me.u)+(going?0:(x.to-x.from)*(me.dwell||0));
   if(me.shown!==B.key){
     me.shown=B.key;
     document.getElementById('rp-card').innerHTML=`<div class="rp-h"><h3>${B.title}</h3><span>${rpHm(z.from)}${rpHm(z.to)!==rpHm(z.from)?' to '+rpHm(z.to):''}</span></div>
@@ -5673,10 +5808,10 @@ function rpPicture(){
 }
 async function rpRecord(){
   const me=rp,kind=rpKind(); if(!me||me.rec||!kind)return;
-  rpOut('<h3>Making the video</h3><p>Keep this screen open.'+(me.three?' You can drag to look around while it records.':'')+'</p><div class="rp-bar"><i id="rp-bar"></i></div><button class="btn ghost" onclick="rpCancel()">Cancel</button>');
+  rpOut('<h3>Making the video</h3><p>'+(navigator.wakeLock?'The screen will stay on by itself.':'Keep the screen on, this browser can’t do it for you.')+' If you leave, it waits and carries on when you come back.'+(me.three?' You can drag to look around while it records.':'')+'</p><div class="rp-bar"><i id="rp-bar"></i></div><button class="btn ghost" onclick="rpCancel()">Cancel</button>');
   rpGo(0);const n=me.S.length,all=n*RP_DWELL+(n-1)*RP_MOVE;
   const v=rpCanvas(),c=v.getContext('2d',{alpha:false}),R=me.rec={parts:[]};
-  me.pace=Math.min(1,RP_LONG/all);
+  me.pace=Math.min(1,RP_LONG/all);rpAwake(me);
   await new Promise(k=>setTimeout(k,me.three&&!me.still?1000:50));await rpSettled(me,6000);
   if(rp!==me||me.rec!==R)return;
   R.draw=()=>rpFrame(me,c);me.map.on('render',R.draw);rpFrame(me,c);
@@ -5684,12 +5819,12 @@ async function rpRecord(){
   const m=R.m=new MediaRecorder(R.stream,{mimeType:kind,videoBitsPerSecond:3500000});
   m.ondataavailable=e=>{if(e.data&&e.data.size)R.parts.push(e.data);};
   m.onerror=()=>rpFail(me,'The phone stopped the recording.');
-  m.onstop=()=>{if(me.rec!==R||rp!==me)return;const t=kind.split(';')[0],b=new Blob(R.parts,{type:t});rpHalt(me);
+  m.onstop=()=>{if(me.rec!==R||rp!==me)return;if(!R.end){rpFail(me,'The phone stopped the recording.');return;}const t=kind.split(';')[0],b=new Blob(R.parts,{type:t});rpHalt(me);
     if(!b.size){rpFail(me,'Nothing was recorded.');return;}rpReady(me,b,rpName(me,/mp4/.test(t)?'mp4':'webm'));};
   m.start(1000);
   me.u=0;me.dwell=0;me.dragT=null;me.cheered=null;me.pop=null;me.play=true;rpRun();
   R.poll=setInterval(()=>{
-    if(document.hidden){rpFail(me,'The screen was switched off or another app was opened.');return;}
+    if(document.hidden||m.state==='paused')return;                 // waiting, see rpEye
     const f=(Math.floor(me.u)*(RP_DWELL+RP_MOVE)+(me.u%1?RP_DWELL+me.u%1*RP_MOVE:(me.dwell||0)*RP_DWELL))/all,e=document.getElementById('rp-bar');if(e)e.style.width=Math.min(100,f*100)+'%';
     if(me.map)me.map.triggerRepaint();                          // the flat map stands still, but its frames are still needed
     if(!me.play&&!R.end)R.end=setTimeout(()=>{if(m.state!=='inactive')m.stop();},700);
@@ -5700,6 +5835,7 @@ function rpHalt(me){
   if(R.draw)me.map.off('render',R.draw);
   try{if(R.m&&R.m.state!=='inactive')R.m.stop();}catch(e){}
   if(R.stream)R.stream.getTracks().forEach(t=>t.stop());
+  rpAwake(me);
 }
 function rpCancel(){if(rp)rpHalt(rp);rpOut('');rpDraw();}
 function rpFail(me,why){rpHalt(me);if(rp!==me)return;rpOut('<h3>The video wasn’t finished</h3><p>'+esc(why)+'</p><button class="btn clay" onclick="rpShare()">Try again</button><button class="btn ghost" onclick="rpOut(\'\')">Close</button>');rpDraw();}
@@ -6552,9 +6688,41 @@ function cardWorth(t){
   const p=parseCard(t);
   return (p.throwType||p.mixed?1:0)+(p.targets?1:0)+p.birds.slice(0,4).reduce((a,b)=>a+(b.pres?1:0)+(b.clay?.5:0)+(/→/.test(b.pres||'')?.5:0),0);
 }
+/* Arrows and underlines in coloured pen run into the print. Taking the brightest
+   of red, green and blue makes strong colours pale and leaves black as it was.
+   Null when there is no such ink. A card written in colour just reads worse this
+   way, and the first reading is kept. */
+async function cardPlain(blob){
+  const im=await cardImage(blob),c=cardCanvas(im,1800),x=c.getContext('2d'),d=x.getImageData(0,0,c.width,c.height),q=d.data;
+  let ink=0;
+  for(let i=0;i<q.length;i+=4){
+    const m=Math.max(q[i],q[i+1],q[i+2]),n=Math.min(q[i],q[i+1],q[i+2]);
+    if(m>110&&m-n>m*.42)ink++;
+    q[i]=q[i+1]=q[i+2]=m;
+  }
+  if(ink/(q.length/4)<.001)return null;
+  x.putImageData(d,0,0);
+  return new Promise(ok=>c.toBlob(ok,'image/jpeg',.92));
+}
+// nothing left to find: both birds of a pair, and a direction on each that can have one
+function cardSure(t){const p=parseCard(t);return cardFull(t)&&(p.throwType==='single'||p.birds.length>1)&&!p.birds.some(b=>PRESENTATIONS.includes(b.pres+' L→R'));}
+async function cardText(blob,cut,whole){
+  const all=[],look=async(b,w)=>{const t=await cardLook(b,cut,w);all.push(...t);};
+  const best=()=>all.reduce((a,t)=>cardWorth(t)>cardWorth(a)||cardWorth(t)===cardWorth(a)&&!cardSure(a)&&cardSure(t)?t:a);
+  await look(blob,whole);
+  if(!cardSure(best())){
+    let plain=null; try{plain=await cardPlain(blob);if(plain)await look(plain,null);}catch(e){}
+  }
+  /* One reading can have both birds and miss "O/R" while another has it. Fill the
+     gap when every reading that found something found the same thing. */
+  let t=best(); const p=parseCard(t),only=f=>{const v=[...new Set(all.map(x=>f(parseCard(x))).filter(Boolean))];return v.length===1?v[0]:null;};
+  if(p.birds.length&&!p.throwType&&!p.mixed){const k=only(x=>x.throwType);if(k)t+='\n'+{report:'report',sim:'sim',single:'singles',following:'following'}[k];}
+  if(p.birds.length&&!p.targets){const n=only(x=>x.targets);if(n)t+='\n'+n+' targets';}
+  return t;
+}
 /* Two readers, one trained on handwriting and one on print. Whichever explains
    more of the stand is used, and either can work without the other. */
-async function cardText(blob,cut,whole){
+async function cardLook(blob,cut,whole){
   const hand=async()=>{
     const a=await handText(whole||blob,!whole&&cut);           // box left where the app put it: start from the full photo
     if(!whole||cardFull(a))return a;
@@ -6562,8 +6730,7 @@ async function cardText(blob,cut,whole){
   };
   const got=await Promise.all([hand().catch(()=>null),ocrText(blob).catch(()=>null)]);
   if(got[0]===null&&got[1]===null)throw new Error('no reader');
-  const a=got[0]||'',b=got[1]||'';
-  return cardWorth(a)>=cardWorth(b)?a:b;
+  return got.map(x=>x||'');
 }
 /* ---------- crop ----------
    The box starts round the sheet with the most writing, so it is usually one tap.
@@ -6642,11 +6809,11 @@ var CARD_WORDS={
   crosser:['crosser','crossers','crossing','cross'], incomer:['incomer','incomers','incoming'],
   outgoer:['outgoer','outgoers','outgoing'], quartering:['quartering','quarter','quartered','quarterer','quarterers'],
   teal:['teal','teals','teai','tcal'], looper:['looper','loopers','looping','loop','chandelle','chandelles'],
-  rabbit:['rabbit','rabbits'], driven:['driven'], overhead:['overhead'],
+  rabbit:['rabbit','rabbits','rab','rabb'], driven:['driven'], overhead:['overhead'],
   dropping:['dropping','dropper','droppers'],
   away:['away'], towards:['towards','toward'],
-  Standard:['standard','standards','std'], Midi:['midi','midis'], Mini:['mini','minis'],
-  Battue:['battue','battues'], Flash:['flash'],
+  Standard:['standard','standards','std','stds','stnd'], Midi:['midi','midis'], Mini:['mini','minis'],
+  Battue:['battue','battues','batt','battu'], Flash:['flash'],
   report:['report','reports','rep'], sim:['simultaneous','simultaneously','sim','sims','simo'],
   following:['following','follow'], single:['single','singles'], pair:['pair','pairs','pr','prs'],
   count:['targets','target','birds','clays'], skip:['followed','stand','station','peg','trap','bird','clay']
@@ -6678,17 +6845,31 @@ function cardWord(w){
 /* Returns only what the card actually says:
      {throwType, mixed, targets, birds:[{pres,clay}]}
    null / empty means "not on the card", never "none". */
+/* "A Std  B Battue" on one line is two birds, so each letter starts a new line. */
+function cardLines(text){
+  const out=[];
+  String(text||'').toLowerCase().split(/\n+/).forEach(line=>{
+    const at=[],re=/(^|\s)([a-f])(?=\s*[-:=.)]?\s+[a-z])/g; let m,next='a';
+    while((m=re.exec(line)))if(m[2]===next){at.push(m.index+m[1].length);next=String.fromCharCode(next.charCodeAt(0)+1);}
+    const bits=at.length>1?at.map((x,i)=>line.slice(i?x:0,at[i+1])):[];
+    const named=b=>(b.match(/[a-z]+/g)||[]).some(w=>{const k=cardWord(w);return CARD_PRES[k]||['Standard','Midi','Mini','Battue','Flash'].includes(k);});
+    if(bits.length>1&&bits.every(named))out.push(...bits); else out.push(line);
+  });
+  return out;
+}
 function parseCard(text){
   const types=new Set(); let orRep=false,pairs=0,singles=0,total=null; const birds=[];
   let pending={},split=false;
-  String(text||'').toLowerCase().split(/\n+/).forEach(line=>{
+  const isClay=a=>a.k==='clay',size=c=>c==='Standard'||c==='Midi'||c==='Mini';
+  cardLines(text).forEach(line=>{
+    if(/[[\]{}«»©®™~\\]/.test(line))line=line.replace(/\b(lr|rl)\b/g,' ');      // leaves and shadows read as letters, not a direction
     line=line.replace(/[→⇒➔➜►»]/g,'>').replace(/[—–]/g,'-')
       .replace(/([a-z]{2})[1|!]/g,'$1l').replace(/([a-z]{2})0/g,'$1o')     // "repor1" - a letter read as a digit
       .replace(/\br\s*[->~\/]+\s*[i1|](?![a-z0-9])/g,'r-l').replace(/(^|[^a-z0-9])[i1|]\s*[->~\/]+\s*r\b/g,'$1l-r')
       .replace(/([a-z]{3})([lr]\s*[->~\/]\s*[lr])\b/g,'$1 $2')
       .replace(/\b(?:left|lt|l)(?:\s*(?:to|2|[->=~\/\\.]+)\s*|\s*)(?:right|rt|r)\b/g,' _lr_ ')
       .replace(/\b(?:right|rt|r)(?:\s*(?:to|2|[->=~\/\\.]+)\s*|\s*)(?:left|lt|l)\b/g,' _rl_ ')
-      .replace(/(^|[^a-z0-9])(?:o\s*[\/.]\s*r\b\.?|or(?![a-z0-9]))/g,'$1 _or_ ')                // "or" / "o/r" is on report
+      .replace(/(^|[^a-z0-9])(?:o\s*[\/.]\s*r+\b\.?|or(?![a-z0-9]))/g,'$1 _or_ ')                // "or" / "o/r" is on report
       .replace(/\bltr\b/g,' _lr_ ').replace(/\brtl\b/g,' _rl_ ');
     line=line.replace(/\bs(?=\s+(?:sim|report|single|pair|pr)[a-z]*\b)/g,'5').replace(/\bz(?=\s+(?:sim|report|single|pair|pr)[a-z]*\b)/g,'2');   // a number read as a letter
     // words run together: "rabbitr-l", "incomermidi"
@@ -6742,30 +6923,45 @@ function parseCard(text){
       if(k==='skip')return;
       attrs.push({k:'clay',v:k,i:i,seg:seg});
     });
+    /* "Std Battue" is one bird: a battue of standard size. The shape is the clay
+       type. If the card turns out to need two birds, the size was the other one. */
+    for(let i=0;i<attrs.length-1;i++){
+      const a=attrs[i],b=attrs[i+1];
+      if(isClay(a)&&isClay(b)&&a.seg===b.seg&&b.i===a.i+1&&size(a.v)&&!size(b.v)){b.was=a.v;attrs.splice(i--,1);}
+    }
+    // "Midi / Mini" with nothing else on the line: one clay type for each bird
+    if(!here.length&&!cuts.size&&seg&&new Set(attrs.filter(isClay).map(a=>a.seg)).size>1)for(let g=0;g<=seg;g++)cuts.add(g);
+    const joins=t=>t==='_or_'||t==='&'||t==='+'||t==='and'||t==='then';
+    // "Std" on one line and "or Rabbit" on the next
+    if(joins(tk[0])&&pending.clay){birds.push(Object.assign({fam:null},pending));pending={};}
     /* "Battue R-L or Driven std": the first bird is named only by its clay and
        direction. It is still a bird, not a detail of the next one. */
-    const own=(as,at)=>{const b={fam:null,i:at};as.forEach(a=>{if(!b[a.k])b[a.k]=a.v;});return b;};
+    const own=(as,at)=>{const b={fam:null,i:at};as.forEach(a=>{if(!b[a.k])b[a.k]=a.v;if(a.was)b.was=a.was;});return b;};
     [...cuts].forEach(g=>{
       if(here.some(b=>b.seg===g))return;
-      const as=attrs.filter(a=>a.seg===g); if(!as.some(a=>a.k==='dir')||!as.some(a=>a.k==='clay'))return;
+      const as=attrs.filter(a=>a.seg===g); if(!as.some(isClay))return;
       const b=own(as,as[0].i);b.seg=g;here.push(b);
       as.forEach(a=>attrs.splice(attrs.indexOf(a),1));
     });
     here.sort((a,b)=>a.i-b.i);
     // driven and overhead birds have no left or right, so the line above was another bird
     if(here.length&&pending.dir&&pending.clay&&!PRESENTATIONS.includes(CARD_PRES[here[0].fam]+' L→R')){birds.push(Object.assign({fam:null},pending));pending={};}
-    if(!here.length&&!attrs.length&&pending.dir&&(cuts.size||(pending.clay&&line.trim()))){birds.push(Object.assign({fam:null},pending));pending={};}
+    if(!here.length&&!attrs.length&&(cuts.size&&(pending.dir||pending.clay)||pending.dir&&pending.clay&&line.trim())){birds.push(Object.assign({fam:null},pending));pending={};}
     if(!here.length&&attrs.some(a=>a.k==='dir')&&attrs.some(a=>a.k==='clay')){
       const b=birds[birds.length-1];
       if(pending.dir&&pending.clay){birds.push(Object.assign({fam:null},pending));pending={};
         attrs.forEach(a=>{if(!pending[a.k])pending[a.k]=a.v;});return;}
       if(b&&(b.dir||b.clay||split)){birds.push(own(attrs,0));split=false;return;}
     }
-    split=!here.length&&!attrs.length&&cuts.size>0;
+    // "Rabbit or" / "Std": the line above ended by joining on another bird
+    if(!here.length&&split&&birds.length&&attrs.some(isClay)){birds.push(own(attrs,0));split=joins(tk[tk.length-1]);return;}
+    split=joins(tk[tk.length-1]);
     // hang each direction / clay type on the bird it was written against
     if(!here.length){
-      const b=birds[birds.length-1];
-      attrs.forEach(a=>{if(!b)pending[a.k]=a.v;else if(!b[a.k])b[a.k]=a.v;});
+      const b=birds[birds.length-1],c=attrs.find(isClay);
+      // clay types on lines of their own, one under the other, are one bird each
+      if(!b&&c&&pending.clay){birds.push(Object.assign({fam:null},pending),own(attrs,0));pending={};return;}
+      attrs.forEach(a=>{if(a.was)pending.was=a.was;if(!b)pending[a.k]=a.v;else if(!b[a.k])b[a.k]=a.v;});
       return;
     }
     const leads=attrs.length&&attrs[0].i<here[0].i;
@@ -6780,7 +6976,8 @@ function parseCard(text){
     birds.push(...here);
   });
 
-  if(pending.dir&&pending.clay)birds.push(Object.assign({fam:null},pending));   // nothing came after it to describe
+  if(pending.clay&&(pending.dir||!birds.length))birds.push(Object.assign({fam:null},pending));   // nothing came after it to describe
+  if(birds.length===1&&!birds[0].fam&&birds[0].was&&(types.has('report')||types.has('sim')||pairs))birds.unshift({fam:null,clay:birds[0].was});
   // a stray "or" with nothing else on the card says nothing about the throw
   if(orRep&&!birds.length&&!pairs)types.delete('report');
 
@@ -6799,6 +6996,7 @@ function parseCard(text){
     let p=CARD_PRES[b.fam]; if(b.mod)p+=' '+b.mod;
     return b.dir&&PRESENTATIONS.includes(p+' '+b.dir)?p+' '+b.dir:p;
   };
+  birds.forEach(b=>{if(b.fam==='rabbit'&&!b.clay)b.clay='Rabbit';});       // a rabbit is a clay type as well
   let out=birds.map(b=>({pres:name(b),clay:b.clay||null}));
   const guess=birds.some(b=>!b.fam&&b.dir);
   /* "2 crossers, 2 teal" as singles means A A B B. As pairs it means a crosser
@@ -6829,6 +7027,7 @@ function cardReview(id,text,byHand,failed){
       :[missing.length?'Not found on the card: '+missing.join(', ')+'. Left as the stand already had it.':'',
         p.or?'“or” was read as on report.':'',
         p.guess?'A bird has only a direction and clay type on the card, so it is entered as a crosser. Change it if that is wrong.':'',
+        p.birds.some(b=>!b.pres&&b.clay)?'At least one bird has only a clay type on the card. Add how it flies if you can see it.':'',
         p.mixed?'The card mentions more than one kind of throw. A stand holds one, so pick the one that fits best.':'',
         p.birds.some(b=>PRESENTATIONS.includes(b.pres+' L→R'))?'No direction was read for at least one bird. Add it if you know it.':''].filter(Boolean).join(' ')};
   cardSheet();
