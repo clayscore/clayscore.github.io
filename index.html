@@ -259,7 +259,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v56';
+var APP_VERSION='v57';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -6992,13 +6992,15 @@ function parseCard(text){
   if(targets>LETTER.length)targets=null;           // no stand is that long - a misread number
 
   const name=b=>{
-    if(!b.fam)return b.dir?'Crosser '+b.dir:null;    // the card gives a direction and no other word
+    // named only by clay and direction: a battue flies as a looper, anything else is taken as a crosser
+    if(!b.fam&&b.clay==='Battue')return b.dir&&PRESENTATIONS.includes('Looper '+b.dir)?'Looper '+b.dir:'Looper';
+    if(!b.fam)return b.dir?'Crosser '+b.dir:null;
     let p=CARD_PRES[b.fam]; if(b.mod)p+=' '+b.mod;
     return b.dir&&PRESENTATIONS.includes(p+' '+b.dir)?p+' '+b.dir:p;
   };
   birds.forEach(b=>{if(b.fam==='rabbit'&&!b.clay)b.clay='Rabbit';});       // a rabbit is a clay type as well
   let out=birds.map(b=>({pres:name(b),clay:b.clay||null}));
-  const guess=birds.some(b=>!b.fam&&b.dir);
+  const guess=birds.some(b=>!b.fam&&b.dir&&b.clay!=='Battue'),loop=birds.some(b=>!b.fam&&b.clay==='Battue');
   /* "2 crossers, 2 teal" as singles means A A B B. As pairs it means a crosser
      and a teal, twice - which is just A B repeating. */
   const paired=throwType&&throwType!=='single';
@@ -7006,7 +7008,7 @@ function parseCard(text){
     out=[];birds.forEach(b=>{for(let i=0;i<b.n;i++)out.push({pres:name(b),clay:b.clay||null});});
   }
   out=out.slice(0,LETTER.length);
-  return {throwType:throwType,mixed:mixed,targets:targets||null,birds:out,guess:guess,or:orRep&&types.has('report')};
+  return {throwType:throwType,mixed:mixed,targets:targets||null,birds:out,guess:guess,loop:loop,or:orRep&&types.has('report')};
 }
 function cardFound(p){return !!(p.throwType||p.mixed||p.targets||p.birds.length);}
 
@@ -7026,6 +7028,7 @@ function cardReview(id,text,byHand,failed){
       :!cardFound(p)?'Nothing on the card could be made out. Joined-up writing, glare and shadows are hardest. Fill it in here, or retake the photo closer with the whole sheet in view.'
       :[missing.length?'Not found on the card: '+missing.join(', ')+'. Left as the stand already had it.':'',
         p.or?'“or” was read as on report.':'',
+        p.loop?'A battue with nothing else said about it is entered as a looper. Change it if that is wrong.':'',
         p.guess?'A bird has only a direction and clay type on the card, so it is entered as a crosser. Change it if that is wrong.':'',
         p.birds.some(b=>!b.pres&&b.clay)?'At least one bird has only a clay type on the card. Add how it flies if you can see it.':'',
         p.mixed?'The card mentions more than one kind of throw. A stand holds one, so pick the one that fits best.':'',
