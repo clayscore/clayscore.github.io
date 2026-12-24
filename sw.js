@@ -1,5 +1,5 @@
-const CACHE_NAME = 'clayscore-v50';
-// the menu card reader (about 7MB) is filled by the page and kept across releases
+const CACHE_NAME = 'clayscore-v51';
+// the menu card and voice readers are filled by the page and kept across releases
 const OCR_CACHE = 'clayscore-ocr-v1';
 // v2 has no CSS/icon/JS framework dependencies - the only external asset is
 // html2canvas for the share card, and the app degrades gracefully without it.

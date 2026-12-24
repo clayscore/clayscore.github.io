@@ -1,0 +1,8 @@
+Third-party files in this folder, all under the Apache License 2.0 (see LICENSE):
+
+- Tesseract.js, tesseract.js-core and the English trained data
+- vosk.js: vosk-browser 0.0.8, https://github.com/ccoreilly/vosk-browser
+- words.tar.gz: vosk-model-small-en-us-0.15, Copyright 2020 Alpha Cephei Inc,
+  https://alphacephei.com/vosk/models (repackaged as a tar archive, contents unchanged)
+
+hand.bin is Clayscore's own handwriting reader.

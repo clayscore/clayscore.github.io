@@ -213,7 +213,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v50';
+var APP_VERSION='v51';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -1169,6 +1169,7 @@ function render(){
   keepScrolls();          // the scoreboard is the one thing that scrolls sideways
   const v={home:vHome,setup:vSetup,capture:vCapture,enrich:vEnrich,analysis:vAnalysis,
     settings:vSettings,check:vCheck,comps:vComps}[db.view]||vHome;
+  if(ear&&db.view!=='capture')earStop();
   m.innerHTML=v()+buildTag();
   const nav=document.getElementById('nav');
   const items=[['home','Home','home'],['setup','Shoot','play'],['analysis','Stats','chart'],['comps','Comps','crown'],['settings','Setup','cog']];
@@ -1764,6 +1765,9 @@ function vCapture(){
     if(c&&c.r==='m')
       return `<button class="pip m ${cur}" style="${pairEdge};${c.whyAuto?'box-shadow:inset 0 0 0 2px rgba(255,255,255,.55)':''}"
         title="${attrStrSafe(c.why)}" onclick="openMissReason('${sh}','${sl.id}')">${lab}</button>`;
+    if(c&&c.r==='h')
+      return `<button class="pip h ${cur}" style="${pairEdge};${c.by==='assumed'?'box-shadow:inset 0 0 0 2px rgba(255,255,255,.6)':''}"
+        title="${c.by==='assumed'?'Assumed hit':'Hit'}" onclick="hitSheet('${sh}','${sl.id}')">${lab}</button>`;
     return `<div class="pip ${cls} ${cur}" style="${pairEdge}">${lab}</div>`;
   }).join('');
   const curPres=db.mode==='pro'?presFor(st,slotIndex):null;
@@ -1811,6 +1815,7 @@ function vCapture(){
       <button class="hm hit" onclick="mark('h')">Hit<small>${esc(tgtLabel)}</small></button>
       <button class="hm miss" onclick="mark('m')">Miss<small>${esc(tgtLabel)}</small></button>
     </div>
+    ${earPanel()}
     ${missReasonRow(r)}
 
     <div class="row" style="margin-top:12px">
@@ -2156,7 +2161,8 @@ function missReasonRow(r){
       <div style="display:flex;flex-wrap:wrap;gap:6px">
         ${REASONS.map(x=>`<button class="chip ${c.why===x&&!c.whyAuto?'clay':''}" style="padding:11px 13px" onclick="setMissReason('${js(x)}')">${esc(x)}</button>`).join('')}
       </div>
-      <button class="btn ghost sm" style="width:100%;margin-top:9px" onclick="openMissReason(null,null)">Leave it</button>
+      <div class="row" style="margin-top:9px"><button class="btn ghost sm" style="flex:1" onclick="flipCell('${em.sh}','${em.slot}')">It was a hit</button>
+      <button class="btn ghost sm" style="flex:1" onclick="openMissReason(null,null)">Leave it</button></div>
     </div>`;
   }
   if(!r.lastMiss)return '';
@@ -2186,7 +2192,8 @@ function missLocation(r,slotId){
 }
 function mark(res){
   const r=db.live,sh=r.activeShooter,slot=nextSlot(r,sh); if(!slot)return;
-  const c=cell(r,sh,slot.id,true); c.r=res;
+  earHand();
+  const c=cell(r,sh,slot.id,true); c.r=res; delete c.by;
   if(res==='m'){
     /* Every miss defaults to "Unsure" and the app moves straight on. Stopping to
        ask why breaks the rhythm of a round, and an answer given under that
@@ -2202,6 +2209,295 @@ function mark(res){
   r.lastAction={sh,slot:slot.id};
   advance(r);saveRound(r);render();
 }
+/* ============================================================
+   LISTENING  -  marks targets from the shot and the scorer's call
+   ------------------------------------------------------------
+   - Everything runs on the phone. Nothing is recorded or sent anywhere.
+   - A shot opens a target (or a pair). A call of kill, hit, dead / miss, lost,
+     loss settles it. If no call is heard, the shot is ASSUMED a hit and is
+     marked differently, so it can be checked.
+   - "No bird" takes the last marks back off.
+   - Buttons always win: tapping Hit or Miss drops whatever was being heard.
+   Times below are seconds of microphone time, for shots and words alike.
+   ============================================================ */
+var EAR_JS='ocr/vosk.js',EAR_MODEL='ocr/words.tar.gz';
+var EAR_WORDS={kill:'h',killed:'h',hit:'h',dead:'h',miss:'m',missed:'m',lost:'m',loss:'m'};
+var EAR_GAP=2.5,      // shots closer than this belong to the same target or pair
+    EAR_WAIT=3,       // how long to wait for a call before assuming a hit
+    EAR_LATE=7;       // a call this long after the shot can still correct it
+var EAR_LOUD={near:.5,normal:.25,far:.1};
+var ear=null,earLib=null;
+function earSet(){return Object.assign({mode:'both',loud:'normal'},db.ear||{});}
+
+/* ---------- deciding ---------- */
+function earSlots(r){
+  // the slots the next shots are for: one target, or both halves of a pair
+  if(!r||done(r,r.activeShooter))return null;
+  const sl=nextSlot(r,r.activeShooter); if(!sl)return null;
+  const st=r.stands.find(s=>s.slots.includes(sl)),i=st.slots.indexOf(sl),two=st.slots[i+1];
+  const c=two&&(r.scores[r.activeShooter]||{})[two.id];
+  return shotPos(r,st,sl,i)===0&&two&&!(c&&c.r)?[sl.id,two.id]:[sl.id];
+}
+function earOpen(t){
+  const r=db.live,ids=earSlots(r); if(!ids)return null;
+  if(ear.g&&!ear.g.done)earClose(ear.g);
+  const now=earSlots(r); if(!now)return null;
+  ear.old=ear.g;ear.loose=null;
+  return ear.g={round:r.id,sh:r.activeShooter,slots:now,shots:t==null?[]:[t],last:t,words:[],put:{},hand:{}};
+}
+function earShot(t){
+  if(!ear||earSet().mode==='calls'||db.view!=='capture')return;
+  const g=ear.g;
+  if(g&&g.last!=null&&t-g.last<=EAR_GAP){
+    // second bird of the pair, or the second barrel at the same bird
+    if(!g.done&&!g.off&&g.shots.length<g.slots.length)g.shots.push(t);
+    g.last=t;
+  }else earOpen(t);
+  earBar();
+}
+function earWord(t,w){
+  if(!ear||db.view!=='capture'||earSet().mode==='shots')return;
+  if(earSet().mode==='calls'){
+    if(w==='n'){if(ear.g&&t-ear.g.at<EAR_LATE)earNone(ear.g);return;}
+    const g=earOpen(null); if(!g)return;
+    g.at=t;g.slots=g.slots.slice(0,1);g.words=[{t:t,w:w}];earClose(g);return;
+  }
+  // the latest shot fired before this word was said
+  const g=[ear.g,ear.old].find(x=>x&&x.shots.length&&t>=x.shots[0]-.1);
+  if(!g||t-g.last>EAR_LATE){if(w!=='n')ear.loose={w:w};earBar();return;}
+  if(g.off)return;
+  if(w==='n'){earNone(g);return;}
+  g.words.push({t:t,w:w});
+  if(g.done)earApply(g); else if(g.words.length>=g.slots.length)earClose(g);
+  earBar();
+}
+// what each target of the group should be: called where possible, else assumed hit
+function earResults(g){
+  const n=g.slots.length,k=Math.max(Math.min(n,g.shots.length),Math.min(n,g.words.length));
+  const out=Array.from({length:k},()=>({r:'h',by:'assumed'}));
+  if(g.words.length>=k)g.words.slice(-k).forEach((x,i)=>{out[i]={r:x.w,by:'call'};});
+  else if(g.words.length)        // one call for two shots: it is for the shot just before it
+    out[g.words[0].t<g.shots[1]?0:1]={r:g.words[0].w,by:'call'};
+  return out;
+}
+function earClose(g){g.done=true;earApply(g);}
+function earApply(g){
+  const r=db.live; if(!r||r.id!==g.round||g.off)return;
+  let last=null;
+  earResults(g).forEach((x,i)=>{
+    const id=g.slots[i],was=(r.scores[g.sh]||{})[id];
+    if(g.hand[id]||(was&&was.r&&!g.put[id]))return;           // set by hand: leave alone
+    cellSet(cell(r,g.sh,id,true),x.r,x.by);g.put[id]=true;last=id;
+    if(x.r==='m')r.lastMiss={sh:g.sh,slot:id,stand:r.stands.findIndex(s=>s.slots.some(q=>q.id===id))};
+  });
+  if(last)r.lastAction={sh:g.sh,slot:last};
+  if(!done(r,r.activeShooter)||last)advance(r);
+  saveRound(r);render();
+}
+function cellSet(c,res,by){
+  c.r=res;
+  if(by)c.by=by; else delete c.by;
+  if(res==='m'){c.why='Unsure';c.whyAuto=true;}
+  else{c.why=null;delete c.whyAuto;}
+  delete c.whySrc;delete c.whyAt;
+}
+function earNone(g){
+  // no bird, or a shot that was not ours
+  const r=db.live; g.off=true;g.done=true;
+  if(r&&r.id===g.round){
+    const ids=Object.keys(g.put).filter(id=>!g.hand[id]);
+    ids.forEach(id=>{if(r.scores[g.sh])delete r.scores[g.sh][id];});
+    if(ids.length){
+      r.activeShooter=g.sh;r.activeStand=Math.max(0,r.stands.findIndex(s=>s.slots.some(q=>ids.includes(q.id))));
+      if(r.lastMiss&&ids.includes(r.lastMiss.slot))r.lastMiss=null;
+      if(r.lastAction&&ids.includes(r.lastAction.slot))r.lastAction=null;
+      saveRound(r);
+    }
+    render();
+  }
+}
+function earTick(t){
+  const g=ear&&ear.g; if(!g||g.done||g.last==null)return;
+  const w=t-g.last;
+  if(w>EAR_WAIT&&(!ear.talk||w>EAR_LATE)){earClose(g);earBar();}
+}
+function earHand(){if(ear&&ear.g&&!ear.g.done){ear.g.done=true;ear.g.off=true;}if(ear)ear.loose=null;}
+// change any target already marked, whoever or whatever marked it
+function flipCell(shId,slotId){
+  const r=db.live,c=r&&(r.scores[shId]||{})[slotId]; if(!c||!c.r)return;
+  cellSet(c,c.r==='h'?'m':'h');
+  if(ear)[ear.g,ear.old].forEach(g=>{if(g&&g.sh===shId)g.hand[slotId]=true;});
+  const loc=missLocation(r,slotId);
+  if(c.r==='m')r.lastMiss={sh:shId,slot:slotId,stand:loc?loc.stand:r.activeStand};
+  else if(r.lastMiss&&r.lastMiss.slot===slotId)r.lastMiss=null;
+  r.editMiss=null;advance(r);saveRound(r);render();
+}
+function hitSheet(shId,slotId){
+  const r=db.live,c=(r.scores[shId]||{})[slotId],loc=missLocation(r,slotId); if(!c||!loc)return;
+  sheet(`<h3>Target ${loc.idx+1}</h3>
+    <p class="muted" style="margin:6px 0 14px">${esc(shooter(shId).name)} · marked as a hit${c.by==='assumed'?' because no call was heard':''}.</p>
+    <button class="btn clay" style="margin-bottom:8px" onclick="closeSheet();flipCell('${shId}','${slotId}')">Change to miss</button>
+    <button class="btn ghost" onclick="closeSheet()">Leave as hit</button>`);
+}
+function assumedCount(r,shId){return Object.values(r.scores[shId]||{}).filter(c=>c&&c.r&&c.by==='assumed').length;}
+
+/* ---------- hearing the shot ----------
+   A shot is a sudden, loud, wide-band crack that dies away at once. Speech builds
+   up and carries on; wind is loud but low. Looks at 4ms slices, and decides
+   0.12s after the bang, once it is clear whether it died away. */
+function shotFinder(rate,loud,hit){
+  const N=Math.round(rate*.004),hist=[]; let buf=0,pk=0,e=0,d=0,px=0,fr=0,quiet=-1,cand=null;
+  return function(x){
+    for(let i=0;i<x.length;i++){
+      const v=x[i],a=Math.abs(v),df=v-px; px=v;
+      if(a>pk)pk=a; e+=v*v; d+=df*df;
+      if(++buf<N)continue;
+      const f={pk:pk,e:e/N,d:d/N}; buf=0;pk=0;e=0;d=0; fr++;
+      if(cand){
+        cand.f.push(f);
+        if(cand.f.length>=30){
+          const avg=(p,q)=>cand.f.slice(p,q).reduce((s,z)=>s+z.e,0)/(q-p);
+          const top=Math.max(avg(0,4),avg(1,5)),tail=avg(15,30),wide=cand.f.slice(0,4).reduce((s,z)=>s+z.d,0)/(cand.f.slice(0,4).reduce((s,z)=>s+z.e,0)+1e-9);
+          if(tail<top*.2&&wide>.25)hit((cand.at*N)/rate,cand.pk);
+          quiet=fr+5;hist.push(...cand.f.map(z=>z.e));cand=null;
+        }
+      }else if(fr>quiet&&f.pk>=loud()&&hist.length>=12){
+        const b=hist.slice(-12).reduce((s,z)=>s+z,0)/12;
+        if(f.e>b*16)cand={at:fr,f:[f],pk:f.pk}; else hist.push(f.e);
+      }else hist.push(f.e);
+      if(hist.length>60)hist.splice(0,hist.length-40);
+    }
+  };
+}
+
+/* ---------- microphone and words ---------- */
+function earScript(){
+  if(window.Vosk)return Promise.resolve();
+  return new Promise((ok,no)=>{const s=document.createElement('script');s.src=EAR_JS;s.onload=ok;s.onerror=()=>{s.remove();no(new Error('load'));};document.head.appendChild(s);});
+}
+async function earModel(){
+  if(earLib)return earLib;
+  if(window.caches){const c=await caches.open(OCR_CACHE);if(!await c.match(EAR_JS))await c.add(EAR_JS);}
+  await earScript();
+  const m=await new Promise((ok,no)=>{
+    const q=new Vosk.Model(new URL(EAR_MODEL,location.href).href,-1);
+    q.on('load',z=>z.result?ok(q):no(new Error('model')));q.on('error',()=>no(new Error('model')));
+  });
+  db.earGot=true;save();
+  return earLib=m;
+}
+function earAsk(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||!window.AudioWorkletNode){notice('Not available here','This browser does not let the app use the microphone.');return;}
+  if(db.earGot){earStart();return;}
+  confirmSheet('Listen for shots and calls','This needs a one-off download of about 47 MB, so use wi-fi if you can. After that it works with no signal. The phone does the listening: nothing is recorded or sent anywhere.','Download',earStart);
+}
+async function earStart(){
+  if(ear)return;
+  const me=ear={state:'load',g:null,old:null};earBar();
+  try{
+    me.ctx=new AudioContext({sampleRate:16000});
+    // the phone's own clean-up would flatten the shot, so it is switched off
+    me.mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});
+  }catch(e){earStop();notice('Microphone not allowed','Allow the microphone for Clayscore in your phone’s settings, then try again. You can keep scoring with the buttons.');return;}
+  let lib; try{lib=await earModel();}catch(e){lib=null;}
+  if(ear!==me)return;
+  if(!lib){earStop();notice('Could not get ready','The listening files did not load. Try again with a good signal. You can keep scoring with the buttons.');return;}
+  try{
+    const rate=me.ctx.sampleRate;
+    const words=Object.keys(EAR_WORDS).concat(['no bird','pull','ready','[unk]']);
+    me.rec=new lib.KaldiRecognizer(rate,JSON.stringify(words));me.rec.setWords(true);
+    me.rec.on('result',m=>{if(ear===me)earHeard((m.result&&m.result.result)||[]);});
+    me.rec.on('partialresult',m=>{if(ear===me)me.talk=/[a-z]/.test(String(m.result&&m.result.partial||'').replace('[unk]',''));});
+    let n=0; me.level=0;
+    const find=shotFinder(rate,()=>EAR_LOUD[earSet().loud],(t)=>{me.shotAt=t;me.flash=Date.now();me.mute=t+.2;earShot(t);});
+    const src='registerProcessor("ear",class extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0}process(i){const c=i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];if(this.n===2048){this.port.postMessage(this.b,[this.b.buffer]);this.b=new Float32Array(2048);this.n=0}}return true}})';
+    const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
+    await me.ctx.audioWorklet.addModule(url);URL.revokeObjectURL(url);
+    if(ear!==me)return;
+    const node=me.node=new AudioWorkletNode(me.ctx,'ear',{numberOfOutputs:0});
+    node.port.onmessage=ev=>{
+      if(ear!==me)return;
+      const x=ev.data,t0=n/rate; let pk=0; for(let i=0;i<x.length;i++){const a=Math.abs(x[i]);if(a>pk)pk=a;}
+      me.level=pk;find(x);n+=x.length;
+      // keep the bang itself away from the word reader, without shifting its clock
+      if(me.shotAt!=null){const a=Math.max(0,Math.round((me.shotAt-t0)*rate)),b=Math.min(x.length,Math.round((me.mute-t0)*rate));if(b>a)x.fill(0,a,b);}
+      me.rec.acceptWaveformFloat(x,rate);
+      earTick(n/rate);earMeter(pk);
+    };
+    me.src=me.ctx.createMediaStreamSource(me.mic);me.src.connect(node);
+    if(me.ctx.state==='suspended')await me.ctx.resume();
+    me.mic.getTracks().forEach(t=>{t.onended=()=>{if(ear===me)earStop();};});
+    me.state='on';earWake();earBar();
+  }catch(e){earStop();notice('Could not start listening','Something on this phone stopped it. You can keep scoring with the buttons.');}
+}
+function earHeard(list){
+  for(let i=0;i<list.length;i++){
+    const w=list[i]; if(w.conf<.6)continue;
+    if(w.word==='no'&&list[i+1]&&list[i+1].word==='bird'){earWord(w.start,'n');i++;}
+    else if(EAR_WORDS[w.word])earWord(w.start,EAR_WORDS[w.word]);
+  }
+  ear.talk=false;
+}
+async function earWake(){try{if(navigator.wakeLock&&ear)ear.wake=await navigator.wakeLock.request('screen');}catch(e){}}
+function earStop(){
+  const e=ear; if(!e)return;
+  if(e.g&&!e.g.done)earClose(e.g);
+  ear=null;
+  try{if(e.node)e.node.port.onmessage=null;if(e.src)e.src.disconnect();if(e.rec)e.rec.remove();}catch(x){}
+  try{if(e.mic)e.mic.getTracks().forEach(t=>t.stop());if(e.ctx)e.ctx.close();if(e.wake)e.wake.release();}catch(x){}
+  earBar();
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)earStop();});   // never listen from a pocket
+
+/* ---------- on screen ---------- */
+function earPanel(){return '<div id="earbar" style="margin-top:12px">'+earInner()+'</div>';}
+function earSwitch(on){
+  return `<button role="switch" aria-checked="${on}" aria-label="Listening" onclick="${on?'earStop()':'earAsk()'}" style="display:flex;align-items:center;gap:8px;padding:9px 0;font-size:12px;font-weight:800">
+    <span style="width:44px;height:26px;border-radius:13px;background:var(--${on?'hit':'rule'});position:relative;display:block"><span style="position:absolute;top:3px;left:${on?21:3}px;width:20px;height:20px;border-radius:50%;background:#fff"></span></span>${on?'On':'Off'}</button>`;
+}
+function earBar(){const el=document.getElementById('earbar');if(el)el.innerHTML=earInner();}
+function earInner(){
+  const r=db.live; if(!r)return '';
+  if(!ear)return `<div style="border-top:1px solid var(--rule);padding-top:8px;display:flex;align-items:center"><b style="flex:1;font-size:13px">Listen for shots and calls</b>${earSwitch(false)}</div>`;
+  if(ear.state!=='on')return `<p class="muted" style="text-align:center;padding:8px">Getting ready to listen…</p>`;
+  const s=earSet(),g=ear.g&&ear.g.round===r.id?ear.g:null;
+  let say=s.mode==='calls'?'Listening for calls':'Listening for shots';
+  if(g&&!g.done)say=(g.shots.length>1?g.shots.length+' shots':'Shot')+' heard'+(s.mode==='shots'?'':'. Waiting for the call…');
+  else if(ear.loose)say='Heard “'+(ear.loose.w==='m'?'miss':'hit')+'” but no shot.';
+  const ids=g&&g.done?g.slots.filter(id=>g.put[id]&&((r.scores[g.sh]||{})[id]||{}).r):[];
+  return `<div style="border-top:1px solid var(--rule);padding-top:12px" aria-live="polite">
+    <div style="display:flex;align-items:center;gap:8px">
+      <b style="flex:1;font-size:13px">${esc(say)}</b>
+      ${ear.loose?`<button class="chip clay" style="padding:10px 12px" onclick="mark('${ear.loose.w}')">Count it</button>`:''}
+      <button class="chip" style="padding:10px 12px" onclick="earSheet()">Adjust</button>
+      ${earSwitch(true)}
+    </div>
+    ${ids.length?`<div class="tiny" style="margin:10px 0 6px">${esc(shooter(g.sh).name)} · tap to change</div>
+    <div class="row">${ids.map(id=>{const c=r.scores[g.sh][id],l=missLocation(r,id);
+      return `<button class="btn ghost sm" style="flex:1;border:2px ${c.by==='assumed'?'dashed':'solid'} var(--${c.r==='h'?'hit':'miss'})" onclick="flipCell('${g.sh}','${id}')">${l?l.idx+1+' ':''}${c.r==='h'?'Hit':'Miss'}${c.by==='assumed'?' (assumed)':''}</button>`;}).join('')}
+      <button class="btn ghost sm" style="flex:1" onclick="earNone(ear.g)">Not ours</button></div>`:''}
+  </div>`;
+}
+function earSheet(){
+  const s=earSet(),b=(k,v,l)=>`<button class="btn sm ${s[k]===v?'clay':'ghost'}" style="flex:1" onclick="db.ear=Object.assign(earSet(),{${k}:'${v}'});save();earSheet();earBar()">${l}</button>`;
+  sheet(`<h3>Listening</h3>
+    <div class="lbl" style="margin:12px 0 6px">Mark from</div>
+    <div class="row">${b('mode','both','Shots and calls')}${b('mode','shots','Shots only')}${b('mode','calls','Calls only')}</div>
+    <p class="muted" style="margin:8px 0 0">${s.mode==='both'?'A shot with no call after it is marked as an assumed hit.':s.mode==='shots'?'Voices are ignored. Every shot is marked as an assumed hit, and you change the misses.':'Only a spoken call marks a target. Other people’s calls can be picked up.'}</p>
+    ${s.mode!=='calls'?`<div class="lbl" style="margin:16px 0 6px">How loud a shot must be</div>
+    <div class="row">${b('loud','near','Loud')}${b('loud','normal','Medium')}${b('loud','far','Quiet')}</div>
+    <div style="position:relative;height:14px;border-radius:7px;background:var(--paper-2);border:1px solid var(--rule);margin:12px 0 6px;overflow:hidden">
+      <div id="earmeter" style="height:100%;width:0;background:var(--hit)"></div>
+      <div style="position:absolute;top:0;bottom:0;width:2px;background:var(--clay);left:${Math.sqrt(EAR_LOUD[s.loud])*100}%"></div></div>
+    <p class="muted" id="earsaw" style="margin:0 0 14px">Your shots should pass the line and other stands’ shots should not.</p>`:'<div style="height:14px"></div>'}
+    <p class="muted" style="margin:0 0 14px">Calls: kill, hit, dead, miss, lost, loss, no bird.</p>
+    <button class="btn" onclick="closeSheet()">Done</button>`);
+}
+function earMeter(pk){
+  const el=document.getElementById('earmeter'); if(!el)return;
+  ear.show=Math.max(pk,(ear.show||0)*.85);el.style.width=Math.min(100,Math.sqrt(ear.show)*100)+'%';
+}
+
 /* Set or correct a miss reason without leaving the scoring screen. Anything
    chosen here is a considered answer, so whyAuto is cleared and provenance is
    recorded as 'live' - made on the stand, seconds after the shot. */
@@ -2222,6 +2518,7 @@ function editLastMiss(){
   openMissReason(r.lastMiss.sh,r.lastMiss.slot);
 }
 function undo(){
+  earHand();
   const r=db.live,la=r.lastAction;
   if(!la){notice('Nothing to undo','No target has been scored yet in this round.');return;}
   if(r.scores[la.sh]&&r.scores[la.sh][la.slot])delete r.scores[la.sh][la.slot];
@@ -2373,10 +2670,13 @@ function recheck(note){
   });
 }
 function finishSheet(){
+  if(ear&&ear.g&&!ear.g.done)earClose(ear.g);
   const r=db.live;
   const lines=r.shooterIds.map(id=>{const s=roundStats(r,id);return `${shooter(id).name} ${s.hit}/${s.shot}`}).join(' · ');
+  const assumed=r.shooterIds.map(id=>[id,assumedCount(r,id)]).filter(x=>x[1]).map(x=>shooter(x[0]).name+' '+x[1]).join(' · ');
   sheet(`<h3>Finish round</h3>
     <p class="muted" style="margin:6px 0 14px">${esc(lines)}</p>
+    ${assumed?`<p class="muted" style="margin:0 0 14px;color:var(--clay)">Assumed hits, where no call was heard: ${esc(assumed)}.</p>`:''}
     <button class="btn clay" style="margin-bottom:8px" onclick="closeSheet();finishRound()">Save round</button>
     <button class="btn ghost" style="margin-bottom:8px" onclick="closeSheet()">Keep scoring</button>
     <button class="btn ghost" style="color:var(--miss)" onclick="closeSheet();confirmSheet('Discard round','This round will be deleted and cannot be recovered.','Discard',discardRound)">Discard round</button>`);
@@ -2389,6 +2689,7 @@ function vRoundDone(){
     ${r.shooterIds.map(id=>{const s=roundStats(r,id);
       return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--rule)">
         <b style="font-size:14px">${esc(shooter(id).name)}</b><span class="mono" style="font-weight:900">${s.hit}/${s.shot} · ${s.pct}%</span></div>`}).join('')}
+    ${ear?earPanel():''}
     <button class="btn clay" style="margin-top:16px" onclick="finishRound()">Save round</button>
   </div>
   ${renderScoreboard(r,{title:'Final standings',final:true})}`;
@@ -4656,7 +4957,7 @@ async function storageInfo(){
      the card did not say is left as it was rather than guessed.
 ============================================================================= */
 var OCR_CACHE='clayscore-ocr-v1';          // must match sw.js, which preserves it
-var OCR_FILES=['ocr/tesseract.min.js','ocr/worker.min.js','ocr/tesseract-core-simd-lstm.wasm.js','ocr/eng.traineddata.gz'];
+var OCR_FILES=['ocr/tesseract.min.js','ocr/worker.min.js','ocr/tesseract-core-simd-lstm.wasm.js','ocr/eng.traineddata.gz','ocr/hand.bin'];
 var cardUrls={}, cardJob=0, cardStandId=null, cardDraft=null;
 
 function cardStore(mode,fn){
@@ -4762,7 +5063,7 @@ async function cardPhoto(file){
   const id=cardStandId; if(!file||!liveStand(id))return;
   let blob;
   try{
-    const c=cardCanvas(await cardImage(file),1600);
+    const c=cardCanvas(await cardImage(file),2200);
     blob=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.8));
     if(!blob)throw 0;
   }catch(e){notice('Could not open that photo','The phone would not read that file as a picture. Try taking the photo from inside the app.');return;}
@@ -4771,12 +5072,12 @@ async function cardPhoto(file){
   let kept=true;
   try{await cardStore('readwrite',s=>s.put(blob,id));}catch(e){kept=false;}
   st.card=true;saveRound(db.live);render();
-  if(cardReadable(db.live))cardRead(id,blob);
+  if(cardReadable(db.live))cardCrop(id,blob);
   else if(!kept)notice('Photo not saved','The phone is out of storage, so this photo will disappear when the app closes. Your scores are not affected.');
 }
 async function cardReread(id){
   let b=null; try{b=await cardStore('readonly',s=>s.get(id));}catch(e){}
-  if(b)cardRead(id,b); else cardReview(id,'',true);
+  if(b)cardCrop(id,b); else cardReview(id,'',true);
 }
 
 /* Greyscale, stretch the contrast, and flip chalk-on-black boards so the reader
@@ -4825,13 +5126,292 @@ async function ocrText(blob){
   try{return await Promise.race([work,new Promise((_,no)=>{timer=setTimeout(()=>no(new Error('timed out')),90000);})]);}
   finally{over=true;clearTimeout(timer);work.catch(()=>{});if(w)w.terminate();}
 }
-async function cardRead(id,blob){
+/* Find the sheet of paper and keep only the pen strokes on it. */
+function cardInk(im,nth,flip){
+  const c=cardCanvas(im,1600),W=c.width,H=c.height,p=c.getContext('2d').getImageData(0,0,W,H).data;
+  if(flip)for(let i=0;i<p.length;i++)p[i]=255-p[i];      // chalk on a dark board
+  // paper: a pale, colourless patch. Worked out on a coarse grid of block averages
+  const B=Math.max(4,Math.round(Math.max(W,H)/200)),gw=Math.floor(W/B),gh=Math.floor(H/B),v=new Float32Array(gw*gh),sat=new Float32Array(gw*gh);
+  for(let y=0;y<gh;y++)for(let x=0;x<gw;x++){let r=0,g=0,b=0,n=0;
+    for(let j=0;j<B;j+=2)for(let i=0;i<B;i+=2){const k=((y*B+j)*W+x*B+i)*4;r+=p[k];g+=p[k+1];b+=p[k+2];n++;}
+    v[y*gw+x]=Math.min(r,g,b)/n;sat[y*gw+x]=(Math.max(r,g,b)-Math.min(r,g,b))/n;}
+  const h=new Array(256).fill(0);v.forEach(a=>h[a|0]++);
+  let sum=0,all=0,wB=0,sB=0,best=0,T=127;h.forEach((n,i)=>{sum+=n;all+=n*i;});
+  for(let i=0;i<256;i++){wB+=h[i];sB+=h[i]*i;const wF=sum-wB;if(!wB||!wF)continue;const q=wB*wF*Math.pow(sB/wB-(all-sB)/wF,2);if(q>best){best=q;T=i;}}
+  const seen=new Uint8Array(gw*gh);const sheets=[];
+  for(let s=0;s<seen.length;s++){if(seen[s]||v[s]<=T||sat[s]>70)continue;
+    const st=[s],cells=[];seen[s]=1;
+    while(st.length){const a=st.pop();cells.push(a);const x=a%gw;
+      [x?a-1:-1,x<gw-1?a+1:-1,a-gw,a+gw].forEach(b=>{if(b>=0&&b<seen.length&&!seen[b]&&v[b]>T&&sat[b]<=70){seen[b]=1;st.push(b);}});}
+    if(cells.length>=gw*gh*.03)sheets.push(cells);}
+  // the biggest pale things in the picture: usually the card, sometimes a trap or the sky
+  const big=nth==='all'?Array.from(v.keys()):sheets.sort((a,b)=>b.length-a.length)[nth||0]; if(!big)return null;
+  // each row and column of the sheet runs between its outermost paper cells
+  const L=new Int32Array(gh).fill(gw),R=new Int32Array(gh).fill(-1);
+  big.forEach(a=>{const y=(a/gw)|0,x=a%gw;L[y]=Math.min(L[y],x);R[y]=Math.max(R[y],x);});
+  // ink: far darker than the paper round it, in ANY colour channel (red pen is dark in green and blue)
+  const N=W*H,ink=new Uint8Array(N),bg=new Float32Array(gw*gh),rad=6;
+  for(let y=0;y<gh;y++)for(let x=0;x<gw;x++){let m=0;for(let j=-rad;j<=rad;j+=2)for(let i=-rad;i<=rad;i+=2){const a=y+j,b=x+i;if(a>=0&&b>=0&&a<gh&&b<gw&&b>=L[a]&&b<=R[a])m=Math.max(m,v[a*gw+b]);}bg[y*gw+x]=m;}
+  for(let y=0;y<gh*B;y++){const gy=(y/B)|0;if(R[gy]<0)continue;for(let x=(L[gy]+1)*B;x<R[gy]*B;x++){const k=(y*W+x)*4,m=Math.min(p[k],p[k+1],p[k+2]);if(m<bg[gy*gw+((x/B)|0)]*.66)ink[y*W+x]=1;}}
+  // strokes, dropping specks, underlines and anything running off the sheet
+  const lab=new Uint8Array(N),out=[];
+  for(let s=0;s<N;s++){if(!ink[s]||lab[s])continue;
+    const st=[s],px=[];lab[s]=1;let x0=W,x1=0,y0=H,y1=0,edge=0;
+    while(st.length){const a=st.pop();px.push(a);const x=a%W,y=(a/W)|0;x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+      const gy=(y/B)|0;if(x<=(L[gy]+1)*B+1||x>=R[gy]*B-2||(y%B===0&&(gy===0||R[gy-1]<0))||(y%B===B-1&&(gy===gh-1||R[gy+1]<0)))edge++;
+      for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const b=a+j*W+i;if(b>=0&&b<N&&x+i>=0&&x+i<W&&ink[b]&&!lab[b]){lab[b]=1;st.push(b);}}}
+    out.push({px,x0,x1,y0,y1,w:x1-x0+1,h:y1-y0+1,edge});}
+  const sheetH=(gh-L.indexOf(Math.min(...L)))*B;
+  const ok=out.filter(o=>o.px.length>=30&&!o.edge&&o.h<sheetH*.3);
+  if(!ok.length)return null;
+  const tall=ok.map(o=>o.h).sort((a,b)=>b-a),ref=tall[Math.min(tall.length-1,Math.floor(tall.length*.25))];
+  const parts=ok.filter(o=>!(o.w>o.h*3.5&&o.h<ref*.6&&o.w>ref*1.1)&&o.px.length>ref*ref*.01);
+  if(!parts.length)return null;
+  /* Level the writing: the tilt that packs the ink into the fewest rows. */
+  const dots=[];parts.forEach(o=>{for(let i=0;i<o.px.length;i+=7)dots.push(o.px[i]);});
+  let tilt=0,top=-1;
+  for(let a=-14;a<=14;a++){const t=Math.tan(a*Math.PI/180),row=new Float32Array(H+2*W);
+    dots.forEach(d=>{row[Math.round(((d/W)|0)-(d%W)*t)+W]++;});
+    let q=0;for(let i=0;i<row.length;i++)q+=row[i]*row[i];
+    q*=1-Math.abs(a)*.004; if(q>top){top=q;tilt=t;}}
+  parts.forEach(o=>{let a=1e9,b=-1e9;o.px.forEach(d=>{const y=((d/W)|0)-(d%W)*tilt;if(y<a)a=y;if(y>b)b=y;});o.t=a;o.u=b;o.m=(a+b)/2;o.H=b-a;});
+  const lines=[];
+  parts.filter(o=>o.H>=ref*.45).sort((a,b)=>a.m-b.m).forEach(o=>{
+    const l=lines.find(l=>(o.m>l.t&&o.m<l.u)||(l.m>o.t&&l.m<o.u));
+    if(l){l.o.push(o);l.t=Math.min(l.t,o.t);l.u=Math.max(l.u,o.u);l.m=l.o.reduce((s,q)=>s+q.m,0)/l.o.length;}
+    else lines.push({o:[o],t:o.t,u:o.u,m:o.m});});
+  parts.filter(o=>o.H<ref*.45).forEach(o=>{const l=lines.find(l=>o.m>l.t-ref*.35&&o.m<l.u+ref*.15);if(l)l.o.push(o);});
+  lines.sort((a,b)=>a.m-b.m);
+  const TH=40,PAD=8;
+  // where the writing is, with a margin, but never past the edge of the sheet
+  const gys=[...L.keys()].filter(y=>R[y]>=0),w=lines.filter(l=>l.o.length>1).flatMap(l=>l.o),q=w.length?w:parts,g=ref*1.1;
+  const box=[Math.max(Math.min(...gys.map(y=>L[y]))/gw,(Math.min(...q.map(o=>o.x0))-g)/W),Math.max(gys[0]/gh,(Math.min(...q.map(o=>o.y0))-g)/H),
+    Math.min((Math.max(...gys.map(y=>R[y]))+1)/gw,(Math.max(...q.map(o=>o.x1))+g)/W),Math.min((gys[gys.length-1]+1)/gh,(Math.max(...q.map(o=>o.y1))+g)/H)];
+  const got=lines.slice(0,16).map(l=>{
+    let x0=W,x1=0,y0=1e9,y1=-1e9;l.o.forEach(o=>{x0=Math.min(x0,o.x0);x1=Math.max(x1,o.x1);y0=Math.min(y0,o.t);y1=Math.max(y1,o.u);});
+    const t=document.createElement('canvas');t.width=x1-x0+1;t.height=Math.round(y1-y0)+1;
+    const tx=t.getContext('2d'),d=tx.createImageData(t.width,t.height);for(let i=3;i<d.data.length;i+=4)d.data[i]=255;
+    l.o.forEach(o=>o.px.forEach(a=>{const k=(Math.round(((a/W)|0)-(a%W)*tilt-y0)*t.width+a%W-x0)*4;d.data[k]=d.data[k+1]=d.data[k+2]=255;}));
+    tx.putImageData(d,0,0);
+    const w=Math.max(8,Math.min(900,Math.round(t.width*TH/t.height)));
+    let s=t;while(s.height>TH*2){const h=document.createElement('canvas');h.width=Math.max(1,s.width>>1);h.height=s.height>>1;h.getContext('2d').drawImage(s,0,0,h.width,h.height);s=h;}
+    const o=document.createElement('canvas');o.width=Math.ceil((w+PAD*2)/4)*4;o.height=TH;const ox=o.getContext('2d');ox.fillRect(0,0,o.width,TH);ox.drawImage(s,PAD,0,w,TH);
+    const g=ox.getImageData(0,0,o.width,TH).data,ink=new Float32Array(o.width*TH);for(let i=0;i<ink.length;i++)ink[i]=g[i*4]/255;
+    return {ink:ink,w:o.width};});
+  got.box=box;return got;
+}
+/* ---------- the handwriting reader ----------
+   A small network trained for clay cards (birds, directions, pairs, numbers).
+   ocr/hand.bin holds a length, a JSON list of layers, then each layer's scales,
+   offsets and 8-bit weights. */
+var handNet=null;
+async function handLoad(){
+  if(handNet)return handNet;
+  const r=await fetch('ocr/hand.bin'); if(!r.ok)throw new Error('reader unavailable');
+  const b=await r.arrayBuffer(),n=new DataView(b).getUint32(0,true),h=JSON.parse(new TextDecoder().decode(new Uint8Array(b,4,n)));
+  let at=4+n;
+  h.layers.forEach(l=>{
+    const per=l.i/l.g*l.k[0]*l.k[1],s=new Float32Array(b,at,l.o);at+=l.o*4;l.b=new Float32Array(b,at,l.o);at+=l.o*4;
+    const q=new Int8Array(b,at,l.o*per);at+=Math.ceil(l.o*per/4)*4;
+    l.w=new Float32Array(l.o*per);for(let i=0;i<l.w.length;i++)l.w[i]=q[i]*s[(i/per)|0];
+  });
+  return handNet=h;
+}
+function handConv(l,x,H,W){
+  const kh=l.k[0],kw=l.k[1],ph=l.p[0],pw=l.p[1],oh=H+2*ph-kh+1,n=l.i/l.g,out=new Float32Array(l.o*oh*W),dw=l.g>1;
+  for(let o=0;o<l.o;o++){
+    const O=o*oh*W; out.fill(l.b[o],O,O+oh*W);
+    for(let i=0;i<n;i++)for(let a=0;a<kh;a++)for(let c=0;c<kw;c++){
+      const w=l.w[((o*n+i)*kh+a)*kw+c]; if(!w)continue;
+      const I=(dw?o:i)*H*W,s=c-pw,x0=Math.max(0,-s),x1=Math.min(W,W-s);
+      for(let y=Math.max(0,ph-a);y<oh&&y+a-ph<H;y++){
+        const d=O+y*W,f=I+(y+a-ph)*W+s;
+        for(let q=x0;q<x1;q++)out[d+q]+=w*x[f+q];
+      }
+    }
+    if(!l.lin)for(let q=O;q<O+oh*W;q++)if(out[q]<0)out[q]=0;
+  }
+  return out;
+}
+function handPool(x,C,H,W,ph,pw){
+  const h=(H/ph)|0,w=(W/pw)|0,o=new Float32Array(C*h*w);
+  for(let c=0;c<C;c++)for(let y=0;y<h;y++)for(let q=0;q<w;q++){let m=-1e9;
+    for(let a=0;a<ph;a++)for(let b=0;b<pw;b++)m=Math.max(m,x[(c*H+y*ph+a)*W+q*pw+b]);o[(c*h+y)*w+q]=m;}
+  return o;
+}
+// ink: height net.h, 1 = pen. Returns the words with how sure it was of each.
+function handLine(net,ink,W){
+  let x=ink,H=net.h,C=1,skip=null;
+  net.layers.forEach((l,n)=>{
+    const nx=net.layers[n+1]; if(l.g>1&&nx&&nx.res)skip=x;
+    x=handConv(l,x,H,W);H=x.length/l.o/W;C=l.o;
+    if(l.res){for(let i=0;i<x.length;i++)x[i]+=skip[i];}
+    if(l.pool){x=handPool(x,C,H,W,l.pool[0],l.pool[1]);H=(H/l.pool[0])|0;W=(W/l.pool[1])|0;}
+  });
+  // log-probabilities per step, so a doubtful word can be checked against others
+  for(let q=0;q<W;q++){let m=-1e9,z=0;for(let c=0;c<C;c++)m=Math.max(m,x[c*W+q]);for(let c=0;c<C;c++)z+=Math.exp(x[c*W+q]-m);z=m+Math.log(z);for(let c=0;c<C;c++)x[c*W+q]-=z;}
+  const words=[];let t='',lo=0,prev=0,from=0;
+  const end=q=>{if(t)words.push(handWord(net,x,W,from,q,t,Math.exp(lo)));t='';lo=0;from=q;};
+  for(let q=0;q<W;q++){
+    let b=0;for(let c=1;c<C;c++)if(x[c*W+q]>x[b*W+q])b=c;
+    if(b&&b!==prev){const ch=net.chars[b-1];if(ch===' '){end(q);from=q+1;}else{t+=ch;lo=Math.min(lo,x[b*W+q]);}}
+    prev=b;
+  }
+  end(W);return words;
+}
+// how well the pen marks between two points fit a given word (CTC forward pass)
+function handFit(net,x,W,a,b,word){
+  const L=[0];for(const ch of word)L.push(net.chars.indexOf(ch)+1,0);
+  const n=L.length,add=(p,q)=>{const m=Math.max(p,q);return m===-Infinity?m:m+Math.log1p(Math.exp(Math.min(p,q)-m));};
+  let f=new Array(n).fill(-Infinity);f[0]=x[a];f[1]=x[L[1]*W+a];
+  for(let q=a+1;q<b;q++){const g=new Array(n);
+    for(let i=0;i<n;i++){let v=f[i];if(i)v=add(v,f[i-1]);if(i>1&&L[i]&&L[i]!==L[i-2])v=add(v,f[i-2]);g[i]=v+x[L[i]*W+q];}
+    f=g;}
+  return add(f[n-1],f[n-2]);
+}
+/* A word that is not one we know is compared with the ones a clay card uses.
+   The card word wins only when the pen marks fit it nearly as well. */
+function handWord(net,x,W,a,b,t,p){
+  const dir=/^[a-z0-9]{1,2}\W[a-z0-9]{1,2}$/.test(t)&&t!=='l-r'&&t!=='r-l',known=Object.values(CARD_WORDS).some(l=>l.includes(t));
+  if(known||/^\d+$/.test(t)||(t.length<3&&!/^[o0dc][rvnpy]$/.test(t)))return {t:t,p:p};
+  const list=t.length<3?['or']:dir?['l-r','r-l']:Object.values(CARD_WORDS).flat().filter(w=>Math.abs(w.length-t.length)<3&&w.length>2).concat('and');
+  const own=handFit(net,x,W,a,b,t);let best=null,bs=-1e9,nx=-1e9;
+  list.forEach(w=>{const v=handFit(net,x,W,a,b,w);if(v>bs){nx=bs;bs=v;best=w;}else if(v>nx)nx=v;});
+  // it must fit the ink AND be close in spelling, or grass and shadows turn into rabbits
+  const fit=bs/best.length,near=editDistance(t,best)/best.length;
+  const ok=bs>own-(/\d/.test(t)?3.5:1.6)*best.length&&(dir?bs-nx>1:fit>-1.3&&near<=.5||fit>-3.2&&near<=.34);
+  return ok?{t:best,p:Math.max(p,.35)}:{t:t,p:p};
+}
+
+// the same line with a thicker pen, or leaning a little each way
+function inkThick(ink,W){
+  const o=new Float32Array(ink.length);
+  for(let y=0;y<40;y++)for(let x=0;x<W;x++){const i=y*W+x;o[i]=Math.max(ink[i],x?ink[i-1]*.8:0,y?ink[i-W]*.8:0);}
+  return o;
+}
+function inkLean(ink,W,k){
+  const o=new Float32Array(ink.length);
+  for(let y=0;y<40;y++){const d=(20-y)*k,f=Math.floor(d),m=d-f;
+    for(let x=0;x<W;x++){const a=x-f,b=a-1;o[y*W+x]=(a>=0&&a<W?ink[y*W+a]*(1-m):0)+(b>=0&&b<W?ink[y*W+b]*m:0);}}
+  return o;
+}
+/* One line of writing. A line with anything doubtful in it is looked at again
+   three ways, and the look that makes most sense of it is kept. */
+function handRead(net,ink,W){
+  const sure=w=>w.p>=(/^\d+$/.test(w.t)?.6:.3)&&!/^\d+[a-wyz]/.test(w.t);
+  const known=w=>/^(\d+|or|and|&|[a-f]|l\W?r|r\W?l|on|to|then|away)$/.test(w.t)||Object.values(CARD_WORDS).some(l=>l.includes(w.t));
+  const look=i=>{const all=handLine(net,i,W),w=all.filter(sure);
+    // on its own on a line, "or" is about the only thing two or three letters can be
+    if(all.length===1&&/^(or[a-z]{0,2}|[o0dcq][vrn]r?|0r)$/.test(all[0].t))return {w:[{t:'or',p:.35}],bad:0,v:1};
+    const good=w.filter(known);
+    return {w:w,bad:all.length-good.length+good.filter(x=>x.p<.5).length,v:good.reduce((a,x)=>a+x.p*(x.t.length>2?1:.5),0)-.3*(w.length-good.length)};};
+  let best=look(ink);
+  if(best.bad)for(const v of [inkThick(ink,W),inkLean(ink,W,.12),inkLean(ink,W,-.12)]){const o=look(v);if(o.v>best.v)best=o;}
+  return best.w;
+}
+/* Reads the pen strokes. Words it was not sure of are left out: a gap is easier
+   to put right than a wrong bird. */
+async function handText(blob,cut){
+  const net=await handLoad(),im=await cardImage(blob);
+  let best={text:'',w:0};
+  const ways=cut?[[0,false],['all',false],[1,false],[0,true],['all',true]]:[[0,false],[1,false],[2,false],[0,true],[1,true]];
+  for(const [nth,flip] of ways){
+    const out=[];
+    for(const l of cardInk(im,nth,flip)||[]){
+      const w=handRead(net,l.ink,l.w);
+      if(w.length)out.push(w.map(x=>x.t).join(' '));
+      await new Promise(r=>setTimeout(r));               // keep the screen alive
+    }
+    const o={text:out.join('\n')};o.w=cardWorth(o.text)-.2*o.text.split(/\s+/).filter(w=>/[a-z]{2}/.test(w)&&!cardWord(w)&&!/^(or|and|on|to|x|in)$/.test(w)).length;
+    if(!best.text||o.w>best.w)best=o;
+    if(best.w>=3&&!(cut&&nth===0))break;                // a cropped card is always read both ways
+  }
+  return best.text;
+}
+// how much of a stand a reading explains
+function cardWorth(t){
+  const p=parseCard(t);
+  return (p.throwType||p.mixed?1:0)+(p.targets?1:0)+p.birds.slice(0,4).reduce((a,b)=>a+(b.pres?1:0)+(b.clay?.5:0)+(/→/.test(b.pres||'')?.5:0),0);
+}
+/* Two readers, one trained on handwriting and one on print. Whichever explains
+   more of the stand is used, and either can work without the other. */
+async function cardText(blob,cut,whole){
+  const hand=async()=>{
+    const a=await handText(blob,cut); if(!whole)return a;      // box left where the app put it: try the full photo too
+    const b=await handText(whole); return cardWorth(b)>cardWorth(a)?b:a;
+  };
+  const got=await Promise.all([hand().catch(()=>null),ocrText(blob).catch(()=>null)]);
+  if(got[0]===null&&got[1]===null)throw new Error('no reader');
+  const a=got[0]||'',b=got[1]||'';
+  return cardWorth(a)>=cardWorth(b)?a:b;
+}
+/* ---------- crop ----------
+   The box starts round the sheet with the most writing, so it is usually one tap.
+   The whole photo is kept until the stand is saved, so it can be cropped again. */
+var crop=null;
+async function cardCrop(id,blob){
+  let im; try{im=await cardImage(blob);}catch(e){cardRead(id,blob);return;}
+  if(!liveStand(id))return;
+  let box=null,most=0;
+  for(const n of [0,1,2]){
+    let l=null; try{l=cardInk(im,n,false);}catch(e){}
+    const w=l?l.reduce((a,q)=>a+q.w,0):0; if(w>most){most=w;box=l.box;}
+  }
+  crop={id:id,blob:blob,im:im,b:box?[Math.max(0,box[0]-.01),Math.max(0,box[1]-.01),Math.min(1,box[2]+.01),Math.min(1,box[3]+.01)]:[.03,.03,.97,.97]};
+  const W=im.naturalWidth,H=im.naturalHeight,r=Math.max(W,H*.62)*.045;
+  sheet(`<h3>Crop to the card</h3>
+    <p class="muted" style="margin:6px 0 10px">Drag the corners so only the card is inside.</p>
+    <svg id="cropsvg" viewBox="0 0 ${W} ${H}" style="display:block;margin:0 auto 12px;max-width:100%;max-height:56vh;touch-action:none;overflow:visible" role="img" aria-label="Menu card with crop box">
+      <image href="${cardUrls[id]||''}" width="${W}" height="${H}"/>
+      <path id="cropdim" fill="#000" fill-opacity=".55" fill-rule="evenodd"/>
+      <rect id="cropbox" fill="transparent" stroke="#e8621d" stroke-width="${r*.22}" style="cursor:move" onpointerdown="cropDrag(event,'m')"/>
+      ${['tl','tr','br','bl'].map(k=>`<g id="crop${k}" style="cursor:grab" onpointerdown="cropDrag(event,'${k}')"><circle r="${r*2}" fill="transparent"/><circle r="${r*.8}" fill="#e8621d" stroke="#fff" stroke-width="${r*.2}"/></g>`).join('')}
+    </svg>
+    <button class="btn clay" style="margin-bottom:8px" onclick="cropRead()">Read card</button>
+    <div class="row"><button class="btn ghost" onclick="crop.b=[0,0,1,1];cropDraw()">Whole photo</button>
+    <button class="btn ghost" onclick="cardReview('${id}','',true)">Enter by hand</button></div>`);
+  crop.set=crop.b.join();cropDraw();
+}
+function cropDraw(){
+  const W=crop.im.naturalWidth,H=crop.im.naturalHeight,[a,b,c,d]=crop.b.map((v,i)=>v*(i%2?H:W)),q=x=>document.getElementById(x);
+  if(!q('cropbox'))return;
+  q('cropdim').setAttribute('d',`M0 0H${W}V${H}H0ZM${a} ${b}H${c}V${d}H${a}Z`);
+  [['x',a],['y',b],['width',c-a],['height',d-b]].forEach(z=>q('cropbox').setAttribute(z[0],z[1]));
+  [['tl',a,b],['tr',c,b],['br',c,d],['bl',a,d]].forEach(z=>q('crop'+z[0]).setAttribute('transform',`translate(${z[1]} ${z[2]})`));
+}
+function cropDrag(e,k){
+  e.preventDefault();
+  const el=e.currentTarget,r=document.getElementById('cropsvg').getBoundingClientRect(),from=crop.b.slice(),x=e.clientX,y=e.clientY,M=.08;
+  try{el.setPointerCapture(e.pointerId);}catch(z){}
+  const lim=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const move=ev=>{
+    let dx=(ev.clientX-x)/r.width,dy=(ev.clientY-y)/r.height; const b=from.slice();
+    if(k==='m'){dx=lim(dx,-b[0],1-b[2]);dy=lim(dy,-b[1],1-b[3]);b[0]+=dx;b[2]+=dx;b[1]+=dy;b[3]+=dy;}
+    else{
+      if(k[1]==='l')b[0]=lim(b[0]+dx,0,b[2]-M);else b[2]=lim(b[2]+dx,b[0]+M,1);
+      if(k[0]==='t')b[1]=lim(b[1]+dy,0,b[3]-M);else b[3]=lim(b[3]+dy,b[1]+M,1);
+    }
+    crop.b=b;cropDraw();
+  };
+  const up=()=>{el.removeEventListener('pointermove',move);el.removeEventListener('pointerup',up);el.removeEventListener('pointercancel',up);};
+  el.addEventListener('pointermove',move);el.addEventListener('pointerup',up);el.addEventListener('pointercancel',up);
+}
+async function cropRead(){
+  const {id,blob,im,b}=crop,same=b.join()===crop.set;crop=null;
+  if(b[0]<=0&&b[1]<=0&&b[2]>=1&&b[3]>=1){cardRead(id,blob);return;}
+  const W=im.naturalWidth,H=im.naturalHeight,c=document.createElement('canvas');
+  c.width=Math.max(1,Math.round((b[2]-b[0])*W));c.height=Math.max(1,Math.round((b[3]-b[1])*H));
+  c.getContext('2d').drawImage(im,-b[0]*W,-b[1]*H);
+  const cut=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.92));
+  cardRead(id,cut||blob,!!cut,cut&&same?blob:null);
+}
+async function cardRead(id,blob,cut,whole){
   const job=++cardJob;
   sheet(`<h3 id="cardbusy">Reading the card…</h3>
     <p class="muted" style="margin:8px 0 16px">This happens on your phone and usually takes a few seconds. The photo is already with the stand.</p>
     <button class="btn ghost" onclick="cardJob++;cardReview('${id}','',true)">Fill it in by hand instead</button>`);
   let text='',failed=false;
-  try{text=await ocrText(blob);}catch(e){failed=true;}
+  try{text=await cardText(blob,cut,whole);}catch(e){failed=true;}
   // closed, cancelled or superseded while reading - do not jump in over scoring
   if(job!==cardJob||!document.getElementById('cardbusy')||document.getElementById('ov').classList.contains('hide'))return;
   cardReview(id,text,false,failed);
@@ -4879,20 +5459,31 @@ function cardWord(w){
      {throwType, mixed, targets, birds:[{pres,clay}]}
    null / empty means "not on the card", never "none". */
 function parseCard(text){
-  const types=new Set(); let pairs=0,singles=0,total=null; const birds=[];
-  let pending={};
+  const types=new Set(); let orRep=false,pairs=0,singles=0,total=null; const birds=[];
+  let pending={},split=false;
   String(text||'').toLowerCase().split(/\n+/).forEach(line=>{
     line=line.replace(/[→⇒➔➜►»]/g,'>').replace(/[—–]/g,'-')
       .replace(/([a-z]{2})[1|!]/g,'$1l').replace(/([a-z]{2})0/g,'$1o')     // "repor1" - a letter read as a digit
       .replace(/\br\s*[->~\/]+\s*[i1|](?![a-z0-9])/g,'r-l').replace(/(^|[^a-z0-9])[i1|]\s*[->~\/]+\s*r\b/g,'$1l-r')
+      .replace(/([a-z]{3})([lr]\s*[->~\/]\s*[lr])\b/g,'$1 $2')
       .replace(/\b(?:left|lt|l)(?:\s*(?:to|2|[->=~\/\\.]+)\s*|\s*)(?:right|rt|r)\b/g,' _lr_ ')
       .replace(/\b(?:right|rt|r)(?:\s*(?:to|2|[->=~\/\\.]+)\s*|\s*)(?:left|lt|l)\b/g,' _rl_ ')
+      .replace(/(^|[^a-z0-9])(?:o\s*[\/.]\s*r\b\.?|or(?![a-z0-9]))/g,'$1 _or_ ')                // "or" / "o/r" is on report
       .replace(/\bltr\b/g,' _lr_ ').replace(/\brtl\b/g,' _rl_ ');
-    const tk=line.match(/_lr_|_rl_|\d+|[a-z]+|[).:,;&+\/]/g)||[];
-    const here=[],attrs=[]; let num=null,seg=0,last=null,prevK=null;
+    line=line.replace(/\bs(?=\s+(?:sim|report|single|pair|pr)[a-z]*\b)/g,'5').replace(/\bz(?=\s+(?:sim|report|single|pair|pr)[a-z]*\b)/g,'2');   // a number read as a letter
+    // words run together: "rabbitr-l", "incomermidi"
+    line=line.replace(/[a-z]{7,}/g,w=>{
+      if(cardWord(w))return w;
+      for(let i=3;i<=w.length-3;i++){const a=w.slice(0,i),b=w.slice(i),k=x=>Object.values(CARD_WORDS).some(l=>l.includes(x));if(k(a)&&k(b))return a+' '+b;}
+      return w;});
+    const tk=line.match(/_lr_|_rl_|_or_|\d+|[a-z]+|[).:,;&+\/]/g)||[];
+    const here=[],attrs=[],cuts=new Set(); let num=null,seg=0,last=null,prevK=null;
     tk.forEach((t,i)=>{
       const pk=prevK; prevK=null;
-      if(/^[,;&+\/]$/.test(t)||t==='and'||t==='then'){seg++;num=null;return;}
+      if(/^[,;&+\/]$/.test(t)||t==='and'||t==='then'||t==='_or_'){
+        if(t==='_or_'){orRep=true;types.add('report');}
+        if(t!==','&&t!==';'&&t!=='/'){cuts.add(seg);cuts.add(seg+1);}
+        seg++;num=null;return;}
       if(t==='_lr_'||t==='_rl_'){attrs.push({k:'dir',v:t==='_lr_'?'L→R':'R→L',i:i,seg:seg});prevK=pk;return;}
       const n=/^\d+$/.test(t)?+t:CARD_NUMS[t];
       if(n!=null){
@@ -4931,6 +5522,26 @@ function parseCard(text){
       if(k==='skip')return;
       attrs.push({k:'clay',v:k,i:i,seg:seg});
     });
+    /* "Battue R-L or Driven std": the first bird is named only by its clay and
+       direction. It is still a bird, not a detail of the next one. */
+    const own=(as,at)=>{const b={fam:null,i:at};as.forEach(a=>{if(!b[a.k])b[a.k]=a.v;});return b;};
+    [...cuts].forEach(g=>{
+      if(here.some(b=>b.seg===g))return;
+      const as=attrs.filter(a=>a.seg===g); if(!as.some(a=>a.k==='dir')||!as.some(a=>a.k==='clay'))return;
+      const b=own(as,as[0].i);b.seg=g;here.push(b);
+      as.forEach(a=>attrs.splice(attrs.indexOf(a),1));
+    });
+    here.sort((a,b)=>a.i-b.i);
+    // driven and overhead birds have no left or right, so the line above was another bird
+    if(here.length&&pending.dir&&pending.clay&&!PRESENTATIONS.includes(CARD_PRES[here[0].fam]+' L→R')){birds.push(Object.assign({fam:null},pending));pending={};}
+    if(!here.length&&!attrs.length&&pending.dir&&(cuts.size||(pending.clay&&line.trim()))){birds.push(Object.assign({fam:null},pending));pending={};}
+    if(!here.length&&attrs.some(a=>a.k==='dir')&&attrs.some(a=>a.k==='clay')){
+      const b=birds[birds.length-1];
+      if(pending.dir&&pending.clay){birds.push(Object.assign({fam:null},pending));pending={};
+        attrs.forEach(a=>{if(!pending[a.k])pending[a.k]=a.v;});return;}
+      if(b&&(b.dir||b.clay||split)){birds.push(own(attrs,0));split=false;return;}
+    }
+    split=!here.length&&!attrs.length&&cuts.size>0;
     // hang each direction / clay type on the bird it was written against
     if(!here.length){
       const b=birds[birds.length-1];
@@ -4949,6 +5560,10 @@ function parseCard(text){
     birds.push(...here);
   });
 
+  if(pending.dir&&pending.clay)birds.push(Object.assign({fam:null},pending));   // nothing came after it to describe
+  // a stray "or" with nothing else on the card says nothing about the throw
+  if(orRep&&!birds.length&&!pairs)types.delete('report');
+
   // "1 crosser / 2 teal / 3 rabbit" is a numbered list, not a count
   if(birds.length>1&&birds.every((b,i)=>b.n===i+1))birds.forEach(b=>b.n=null);
 
@@ -4960,10 +5575,12 @@ function parseCard(text){
   if(targets>LETTER.length)targets=null;           // no stand is that long - a misread number
 
   const name=b=>{
+    if(!b.fam)return b.dir?'Crosser '+b.dir:null;    // the card gives a direction and no other word
     let p=CARD_PRES[b.fam]; if(b.mod)p+=' '+b.mod;
     return b.dir&&PRESENTATIONS.includes(p+' '+b.dir)?p+' '+b.dir:p;
   };
   let out=birds.map(b=>({pres:name(b),clay:b.clay||null}));
+  const guess=birds.some(b=>!b.fam&&b.dir);
   /* "2 crossers, 2 teal" as singles means A A B B. As pairs it means a crosser
      and a teal, twice - which is just A B repeating. */
   const paired=throwType&&throwType!=='single';
@@ -4971,7 +5588,7 @@ function parseCard(text){
     out=[];birds.forEach(b=>{for(let i=0;i<b.n;i++)out.push({pres:name(b),clay:b.clay||null});});
   }
   out=out.slice(0,LETTER.length);
-  return {throwType:throwType,mixed:mixed,targets:targets||null,birds:out};
+  return {throwType:throwType,mixed:mixed,targets:targets||null,birds:out,guess:guess,or:orRep&&types.has('report')};
 }
 function cardFound(p){return !!(p.throwType||p.mixed||p.targets||p.birds.length);}
 
@@ -4988,8 +5605,10 @@ function cardReview(id,text,byHand,failed){
     targets:Math.max(p.targets||st.slots.length,p.birds.length),
     birds:p.birds.length?p.birds.map(b=>({pres:b.pres,clay:b.clay,dist:null})):old,
     msg:byHand?'':failed?'The card reader could not load. It needs signal the first time it is used. The photo is saved with the stand, so you can tap Read card later or fill this in now.'
-      :!cardFound(p)?'Nothing on the card could be made out. Handwriting, glare and angled photos are hardest. Fill it in here or retake the photo closer and straight on.'
+      :!cardFound(p)?'Nothing on the card could be made out. Joined-up writing, glare and shadows are hardest. Fill it in here, or retake the photo closer with the whole sheet in view.'
       :[missing.length?'Not found on the card: '+missing.join(', ')+'. Left as the stand already had it.':'',
+        p.or?'“or” was read as on report.':'',
+        p.guess?'A bird has only a direction and clay type on the card, so it is entered as a crosser. Change it if that is wrong.':'',
         p.mixed?'The card mentions more than one kind of throw. A stand holds one, so pick the one that fits best.':'',
         p.birds.some(b=>PRESENTATIONS.includes(b.pres+' L→R'))?'No direction was read for at least one bird. Add it if you know it.':''].filter(Boolean).join(' ')};
   cardSheet();
