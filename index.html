@@ -259,7 +259,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v57';
+var APP_VERSION='v58';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -1012,13 +1012,14 @@ async function logPlace(r,st,fresh){
 }
 function logGot(r,st,c){
   if(!db.standLog||r.away)return;
+  st=r.stands.find(s=>s.id===st.id)||st;
   const p={lat:+c.latitude.toFixed(5),lon:+c.longitude.toFixed(5),acc:Math.round(c.accuracy)};
   if(tooFar(r,p)){logAway(r);return;}
   if(logTry[r.id])delete logTry[r.id].check;
   const g=st.log; if(!g||(g.acc!=null&&g.acc<=p.acc))return;
   Object.assign(g,p);
   if(c.altitude!=null&&isFinite(c.altitude)){g.alt=Math.round(c.altitude);if(c.altitudeAccuracy!=null)g.altAcc=Math.round(c.altitudeAccuracy);}
-  save();
+  save();liveTouch(r);
   if(p.acc<=LOG_OK)logWeather(r,st);
 }
 // this spell was not at the ground: put the log back to how it was before it
@@ -1028,7 +1029,7 @@ function logAway(r){
     if(!s.log||!(s.log.to>=from))return;
     if(was[s.id])s.log.to=was[s.id]; else delete s.log;
   });
-  r.away=Date.now();save();
+  r.away=Date.now();save();liveTouch(r);
 }
 /* Weather and map height for a stand. Live if there is signal; otherwise filled in
    afterwards from the hour the stand was shot. */
@@ -1054,13 +1055,13 @@ async function logWeather(r,st){
       T.forEach((t,i)=>{if(b<0||Math.abs(t*1000-g.from)<Math.abs(T[b]*1000-g.from))b=i;});
       if(b>=0&&Math.abs(T[b]*1000-g.from)<=36e5)wx=wxFrom(j.hourly,b,T[b]*1000);
     }else if(j.current)wx=wxFrom(j.current,null,Date.now());
-    if(g.lat==null||st.log!==g)return true;               // taken back out while waiting
+    if(g.lat==null||st.log!==g)return true;               // taken back out, or replaced, while waiting
     if(typeof j.elevation==='number')g.elev=Math.round(j.elevation);
     if(wx){g.wx=wx;
       // the round has no weather of its own yet: use the first stand's
       if(!r.conditions)r.conditions={readings:[]};
       if(!r.conditions.readings.length)r.conditions.readings.push(Object.assign({note:'First stand'},wx));}
-    save();
+    save();liveTouch(r);
     return true;
   }catch(e){return false;}
 }
@@ -2465,7 +2466,14 @@ var EAR_WORDS={kill:'h',killed:'h',hit:'h',dead:'h',miss:'m',missed:'m',lost:'m'
 var EAR_GAP=2.5,      // shots closer than this belong to the same target or pair
     EAR_WAIT=3,       // how long to wait for a call before assuming a hit
     EAR_LATE=7;       // a call this long after the shot can still correct it
-var EAR_LOUD={near:.5,normal:.25,far:.1};
+var EAR_LOUD={near:.5,normal:.25,far:.1};      // the three steps there were before the slider
+var EAR_SENS=38;                               // 0 hears only the loudest bangs, 100 the faintest
+// how loud a bang has to be, as a share of the most the microphone can hear
+function earLine(){
+  const s=earSet(),v=typeof s.sens==='number'?Math.max(0,Math.min(100,s.sens)):null;
+  return v==null?EAR_LOUD[s.loud]||EAR_LOUD.normal:.9*Math.pow(.03/.9,v/100);
+}
+function earSens(){return Math.max(0,Math.min(100,Math.round(Math.log(earLine()/.9)/Math.log(.03/.9)*100)));}
 var ear=null,earLib=null;
 function earSet(){return Object.assign({mode:'both',loud:'normal'},db.ear||{});}
 
@@ -2649,7 +2657,7 @@ async function earStart(){
     me.rec.on('result',m=>{if(ear===me)earHeard((m.result&&m.result.result)||[]);});
     me.rec.on('partialresult',m=>{if(ear===me)me.talk=/[a-z]/.test(String(m.result&&m.result.partial||'').replace('[unk]',''));});
     let n=0; me.level=0;
-    const find=shotFinder(rate,()=>EAR_LOUD[earSet().loud],(t)=>{me.shotAt=t;me.flash=Date.now();me.mute=t+.2;earShot(t);});
+    const find=shotFinder(rate,earLine,(t,pk)=>{me.shotAt=t;me.flash=Date.now();me.mute=t+.2;if(earTrying()){me.tries=(me.tries||0)+1;me.tryPk=pk;earTried();}else earShot(t);});
     const src='registerProcessor("ear",class extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0}process(i){const c=i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];if(this.n===2048){this.port.postMessage(this.b,[this.b.buffer]);this.b=new Float32Array(2048);this.n=0}}return true}})';
     const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
     await me.ctx.audioWorklet.addModule(url);URL.revokeObjectURL(url);
@@ -2676,6 +2684,7 @@ async function earStart(){
    Speech can run on from one result to the next, so the last stretch is kept. */
 var EAR_PAUSE=.4,EAR_CHAT=.3;
 function earHeard(list){
+  if(earTrying()){ear.talk=false;ear.said=null;return;}
   const runs=[]; let prev=ear.said;
   list.forEach(w=>{
     if(prev&&w.start-prev.end<EAR_PAUSE){if(!runs.length)runs.push({w:[],talk:prev.talk,n:prev.n});}
@@ -2717,7 +2726,7 @@ function earSwitch(on){
 function earBar(){const el=document.getElementById('earbar');if(el)el.innerHTML=earInner();}
 function earInner(){
   const r=db.live; if(!r)return '';
-  if(!ear)return `<div style="border-top:1px solid var(--rule);padding-top:8px;display:flex;align-items:center"><b style="flex:1;font-size:13px">Listen for shots and calls</b>${earSwitch(false)}</div>`;
+  if(!ear)return `<div style="border-top:1px solid var(--rule);padding-top:8px;display:flex;align-items:center"><b style="flex:1;font-size:13px">Listen for shots and calls</b><button class="chip" style="padding:10px 12px;margin-right:8px" onclick="earSheet()">Adjust</button>${earSwitch(false)}</div>`;
   if(ear.state!=='on')return `<p class="muted" style="text-align:center;padding:8px">Getting ready to listen…</p>`;
   const s=earSet(),g=ear.g&&ear.g.round===r.id?ear.g:null;
   let say=s.mode==='calls'?'Listening for calls':'Listening for shots';
@@ -2743,14 +2752,30 @@ function earSheet(){
     <div class="lbl" style="margin:12px 0 6px">Mark from</div>
     <div class="row">${b('mode','both','Shots and calls')}${b('mode','shots','Shots only')}${b('mode','calls','Calls only')}</div>
     <p class="muted" style="margin:8px 0 0">${s.mode==='both'?'A shot with no call after it is marked as an assumed hit.':s.mode==='shots'?'Voices are ignored. Every shot is marked as an assumed hit, and you change the misses.':'Only a spoken call marks a target. Other people’s calls can be picked up.'}</p>
-    ${s.mode!=='calls'?`<div class="lbl" style="margin:16px 0 6px">How loud a shot must be</div>
-    <div class="row">${b('loud','near','Loud')}${b('loud','normal','Medium')}${b('loud','far','Quiet')}</div>
-    <div style="position:relative;height:14px;border-radius:7px;background:var(--paper-2);border:1px solid var(--rule);margin:12px 0 6px;overflow:hidden">
+    ${s.mode!=='calls'?`<label class="lbl" for="earsens" style="display:block;margin:16px 0 2px">Shot sensitivity</label>
+    <input type="range" id="earsens" min="0" max="100" step="1" value="${earSens()}" style="width:100%;height:44px;accent-color:var(--clay)" oninput="earSlide(+this.value)">
+    <div class="tiny" style="display:flex;justify-content:space-between;margin-top:4px"><span>Low: only loud shots</span><span>High: quieter shots</span></div>
+    <div style="position:relative;height:18px;border-radius:9px;background:var(--paper-2);border:1px solid var(--rule);margin:14px 0 6px;overflow:hidden">
       <div id="earmeter" style="height:100%;width:0;background:var(--hit)"></div>
-      <div style="position:absolute;top:0;bottom:0;width:2px;background:var(--clay);left:${Math.sqrt(EAR_LOUD[s.loud])*100}%"></div></div>
-    <p class="muted" id="earsaw" style="margin:0 0 14px">Your shots should pass the line and other stands’ shots should not.</p>`:'<div style="height:14px"></div>'}
+      <div id="earline" style="position:absolute;top:0;bottom:0;width:3px;background:var(--clay);left:${earAt(earLine())}%"></div></div>
+    <p class="muted" id="earsaw" aria-live="polite" style="margin:0 0 6px"></p>
+    <p class="tiny" style="margin:0 0 14px">${ear?'The bar is how loud it is now. A bang has to pass the orange line to count. Nothing is scored while this is open.':'Turn listening on to see the loudness bar and try it out.'}</p>
+    <button class="btn ghost sm" style="width:100%;margin-bottom:14px" onclick="earSlide(EAR_SENS);document.getElementById('earsens').value=EAR_SENS">Back to normal sensitivity</button>`:'<div style="height:14px"></div>'}
     <p class="muted" style="margin:0 0 14px">Calls: kill, hit, dead, miss, lost, loss, no bird.</p>
     <button class="btn" onclick="closeSheet()">Done</button>`);
+  if(ear){ear.tries=0;earTried();}
+}
+function earAt(v){return Math.min(100,Math.sqrt(v)*100);}
+function earSlide(v){
+  db.ear=Object.assign(earSet(),{sens:v});save();
+  const e=document.getElementById('earline');if(e)e.style.left=earAt(earLine())+'%';
+}
+// the sheet with the slider is open: bangs are shown there and score nothing
+function earTrying(){return !!document.getElementById('earsens')&&!document.getElementById('ov').classList.contains('hide');}
+function earTried(){
+  const e=document.getElementById('earsaw'); if(!e||!ear)return; const n=ear.tries||0;
+  e.textContent=n?n+' shot'+(n===1?'':'s')+' heard. The last was '+(ear.tryPk>earLine()*2?'well over':'just over')+' the line.'
+    :'No shots heard yet. If other stands set it off, turn it down. If it misses yours, turn it up.';
 }
 function earMeter(pk){
   const el=document.getElementById('earmeter'); if(!el)return;
@@ -4860,7 +4885,7 @@ async function scanSheet(){
     if(scan!==me)return; if(!v.isConnected||document.getElementById('ov').classList.contains('hide')){scanStop();return;}
     let t='';
     if(v.videoWidth){
-      const n=Math.min(v.videoWidth,v.videoHeight),z=Math.min(n,900);c.width=c.height=z;
+      const n=Math.min(v.videoWidth,v.videoHeight),z=Math.round(Math.min(n,900)*[1,.8,1.15,.9][me.k=((me.k||0)+1)%4]);c.width=c.height=z;   // a code that won't read at one size often does at another
       x.drawImage(v,(v.videoWidth-n)/2,(v.videoHeight-n)/2,n,n,0,0,z,z);
       try{if(det){const a=await det.detect(c);t=a[0]?a[0].rawValue:'';}
         else{const q=jsQR(x.getImageData(0,0,z,z).data,z,z,{inversionAttempts:'dontInvert'});t=q?q.data:'';}}catch(e){if(det&&!window.jsQR){det=null;await loadScript('lib/jsQR.js').catch(()=>{});}}
@@ -4931,7 +4956,9 @@ function doImportCode(code){
    - Everything is encrypted on the phone. The key is only in the invite link, so
      the relay sees neither names nor scores. Anyone with the link can read and
      score, which is the point of it, and is said on screen.
-   - Stand places are not sent.
+   - The time, place and weather of each stand go too, so whoever keeps the round
+     can replay all of it even if the scorer changed. A phone with the stand log
+     switched off neither sends nor keeps them.
 ============================================================================= */
 var LIVE_HOSTS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
 var LIVE_KEEP=86400;                 // seconds the relays may hold a round
@@ -4957,6 +4984,7 @@ function liveFlat(r){
   o.m=m;o.S=r.stands.map(s=>s.id);
   o.w=((r.conditions||{}).readings||[]);
   r.stands.forEach(s=>{const c=Object.assign({},s);delete c.card;delete c.log;o['s/'+s.id]=c;});
+  if(db.standLog)r.stands.forEach(s=>{if(s.log)o['l/'+s.id]=s.log;});
   Object.keys(r.scores).forEach(sh=>Object.keys(r.scores[sh]).forEach(id=>{const c=r.scores[sh][id];if(c&&c.r)o['c/'+sh+'/'+id]=c;}));
   o.n={sh:r.activeShooter,st:r.activeStand};
   return o;
@@ -4968,7 +4996,8 @@ function liveDiff(r){
   const now=liveFlat(r); let t=0,any=false;
   const set=(k,v)=>{const j=JSON.stringify(v),was=y.items[k];if(was&&was[1]===j)return;t=t||liveStampNow(y);y.items[k]=[t,j];any=true;};
   Object.keys(now).forEach(k=>set(k,now[k]));
-  Object.keys(y.items).forEach(k=>{if(/^[cs]\//.test(k)&&!(k in now))set(k,null);});
+  Object.keys(y.items).forEach(k=>{if(!(k in now)&&(/^[cs]\//.test(k)||db.standLog&&k.slice(0,2)==='l/'&&(y.logs||{})[k]))set(k,null);});
+  Object.keys(now).forEach(k=>{if(k.slice(0,2)==='l/')(y.logs=y.logs||{})[k]=1;});
   return any;
 }
 function liveSet(r,k,v){r.sync.items[k]=[liveStampNow(r.sync),JSON.stringify(v)];}
@@ -4998,6 +5027,11 @@ function liveOk(k,v){
   if(k==='f')return ['done','gone','stop'].includes(v);
   const p=k.split('/');
   if(p[0]==='s'&&p.length===2)return id(p[1])&&(v===null||v.id===p[1]&&Array.isArray(v.slots)&&v.slots.length<=200&&v.slots.every(q=>q&&id(q.id)&&(q.owner==null||id(q.owner)))&&(v.birds==null||Array.isArray(v.birds)));
+  if(p[0]==='l'&&p.length===2){
+    const n=(x,a,b)=>typeof x==='number'&&x>=a&&x<=b,o=(x,a,b)=>x==null||n(x,a,b),w=v&&v.wx;
+    return id(p[1])&&(v===null||typeof v==='object'&&n(v.from,1e12,1e13)&&n(v.to,v.from,1e13)&&(v.lat==null?v.lon==null:n(v.lat,-85,85)&&n(v.lon,-180,180)&&n(v.acc,0,1e6))
+      &&o(v.alt,-500,9000)&&o(v.elev,-500,9000)&&(w==null||typeof w==='object'&&o(w.temp,-90,70)&&o(w.wind,0,300)&&o(w.dir,0,360)&&(w.windBand==null||typeof w.windBand==='string')));
+  }
   if(p[0]==='c'&&p.length===3)return id(p[1])&&id(p[2])&&(v===null||(v.r==='h'||v.r==='m')&&(v.why==null||REASONS.includes(v.why)));
   return false;
 }
@@ -5031,6 +5065,14 @@ function liveApply(r,keys){
       if(old[id]){if(old[id].card)s.card=old[id].card;if(old[id].log)s.log=old[id].log;}
       return s;}).filter(Boolean);
   }
+  if(db.standLog)r.stands.forEach(s=>{
+    const k='l/'+s.id; if(!y.items[k]||s.log&&!keys.includes(k))return;
+    const v=val(k),had=s.log; (y.logs=y.logs||{})[k]=1;
+    if(!v){delete s.log;return;}
+    // a place this phone has and the scorer's doesn't is worth keeping
+    if(had&&had.lat!=null&&v.lat==null)['lat','lon','acc','alt','altAcc','elev','wx'].forEach(q=>{if(had[q]!=null&&v[q]==null)v[q]=had[q];});
+    s.log=v;
+  });
   keys.forEach(k=>{
     if(k[0]!=='c'||k[1]!=='/')return;
     const p=k.split('/'),v=val(k);
@@ -5195,14 +5237,14 @@ function liveShare(){
   const r=db.live; if(!r)return;
   if(!window.crypto||!crypto.subtle){notice('Not available here','This browser cannot encrypt the scores, so live scoring is switched off.');return;}
   if(r.sync){liveInvite();return;}
-  confirmSheet('Share this round live','The squad can follow the scores on their own phones, and anyone with the link can take over scoring. Names and scores are encrypted before they leave this phone, and pass through free public relay servers that can’t read them. Stand places are not sent.','Share live',()=>{
+  confirmSheet('Share this round live','The squad can follow the scores on their own phones, and anyone with the link can take over scoring. Names and scores are encrypted before they leave this phone, and pass through free public relay servers that can’t read them.'+(db.standLog?' The time, place and weather of each stand are included, so everyone can replay the day.':'')+'','Share live',()=>{
     r.sync={k:b64(crypto.getRandomValues(new Uint8Array(16))),role:'score',host:true,items:{}};
     liveSet(r,'p',livePen());saveRound(r);liveOpen();render();liveInvite();
   });
 }
 function liveQr(text,big){
   if(!window.qrcode)return '';
-  const q=qrcode(0,text.length>900?'L':'M');q.addData(text);q.make();const n=q.getModuleCount();let d='';
+  const q=qrcode(0,text.length>400?'L':'M');q.addData(text);q.make();const n=q.getModuleCount();let d='';
   for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(q.isDark(y,x))d+=`M${x+4} ${y+4}h1v1h-1z`;
   return `<svg viewBox="0 0 ${n+8} ${n+8}" role="img" aria-label="QR code for this round" shape-rendering="crispEdges" style="display:block;width:min(${big?'340px,100%':'240px,70%'});margin:0 auto 14px;background:#fff;border-radius:10px"><path d="${d}" fill="#000"/></svg>`;
 }
