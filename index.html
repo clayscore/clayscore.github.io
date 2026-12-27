@@ -259,7 +259,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v58';
+var APP_VERSION='v61';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -7186,8 +7186,8 @@ function addGround(){
    coaching stats: they have their own section and their own averages.
 
    Reading a card is shape recognition, not text recognition. You frame the score
-   boxes, the photo is squared up, the box lines are found, and each box is empty,
-   a ring (lost) or any other mark (hit). The photo is never stored, and the
+   boxes, the photo is squared up, the box lines are followed, and each box is empty,
+   a ring (lost) or any other mark (hit). A line across the spare boxes is no target. The photo is never stored, and the
    result is always shown for checking - it is a pencil mark on a wet card.
 ============================================================================= */
 var comp=null;     // draft in progress: {step,meta,img,pts,rect,rows,cols,swap,cells,doubt}
@@ -7206,8 +7206,15 @@ async function compPhoto(file){
   let c; try{c=cardCanvas(await cardImage(file),2000);}
   catch(e){notice('Could not open that photo','The phone would not read that file as a picture.');return;}
   const keep=comp||compBlank();
-  comp=Object.assign(keep,{step:'frame',img:c,url:c.toDataURL('image/jpeg',.8),swap:false,cells:null,
-    pts:[[.08,.12],[.92,.12],[.92,.88],[.08,.88]]});
+  let pts=null;
+  try{
+    let f=compFind(c);
+    // no stand numbers down the left: is the card on its side?
+    if(!f||!f.numbered)for(const way of [1,-1]){const t=compTurn(c,way),q=compFind(t);if(q&&q.numbered){c=t;f=q;break;}}
+    pts=f&&f.pts;
+  }catch(e){}
+  comp=Object.assign(keep,{step:'frame',img:c,url:c.toDataURL('image/jpeg',.8),swap:false,cells:null,auto:!!pts,boxes:pts&&pts.map(p=>p.slice()),
+    pts:pts||[[.08,.12],[.92,.12],[.92,.88],[.08,.88]]});
   db.view='comps';render();window.scrollTo(0,0);
 }
 
@@ -7220,109 +7227,364 @@ function quadMap(q){
   const a=x1-x0+g*x1,b=x3-x0+h*x3,d=y1-y0+g*y1,e=y3-y0+h*y3;
   return(u,v)=>{const w=g*u+h*v+1;return[(a*u+b*v+x0)/w,(d*u+e*v+y0)/w];};
 }
-// greyscale, squared-up copy of the framed area
+// greyscale, squared-up copy of the framed area, with a margin all round because
+// corners are placed by finger and the outer lines may fall just outside
 function compRectify(c,pts){
   const q=pts.map(p=>[p[0]*c.width,p[1]*c.height]);
   const len=(a,b)=>Math.hypot(q[a][0]-q[b][0],q[a][1]-q[b][1]);
   const w=(len(0,1)+len(3,2))/2,h=(len(0,3)+len(1,2))/2,k=1100/Math.max(w,h);
-  const W=Math.max(40,Math.round(w*k)),H=Math.max(40,Math.round(h*k)),map=quadMap(q);
+  const w0=Math.max(40,Math.round(w*k)),h0=Math.max(40,Math.round(h*k)),map=quadMap(q);
+  const P=Math.round(Math.max(w0,h0)*.03),W=w0+2*P,H=h0+2*P;
   const s=c.getContext('2d').getImageData(0,0,c.width,c.height).data,g=new Float32Array(W*H);
   const at=(x,y)=>{const i=(y*c.width+x)*4;return s[i]*.3+s[i+1]*.59+s[i+2]*.11;};
   for(let y=0;y<H;y++)for(let x=0;x<W;x++){
-    let [sx,sy]=map((x+.5)/W,(y+.5)/H);
+    let [sx,sy]=map((x-P+.5)/w0,(y-P+.5)/h0);
     sx=Math.max(0,Math.min(c.width-1.01,sx));sy=Math.max(0,Math.min(c.height-1.01,sy));
     const xi=sx|0,yi=sy|0,fx=sx-xi,fy=sy-yi;
     g[y*W+x]=(at(xi,yi)*(1-fx)+at(xi+1,yi)*fx)*(1-fy)+(at(xi,yi+1)*(1-fx)+at(xi+1,yi+1)*fx)*fy;
   }
-  return{W:W,H:H,g:g};
+  return{W:W,H:H,g:g,P:P};
 }
-// ink = clearly darker than its own surroundings, so shadows across the card do not count
-function compInk(r){
-  const W=r.W,H=r.H,S=new Float64Array((W+1)*(H+1)),ink=new Uint8Array(W*H),R=Math.round(Math.max(W,H)/36);
-  for(let y=0;y<H;y++){let a=0;for(let x=0;x<W;x++){a+=r.g[y*W+x];S[(y+1)*(W+1)+x+1]=S[y*(W+1)+x+1]+a;}}
-  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
-    const x0=Math.max(0,x-R),x1=Math.min(W,x+R+1),y0=Math.max(0,y-R),y1=Math.min(H,y+R+1);
-    const m=(S[y1*(W+1)+x1]-S[y0*(W+1)+x1]-S[y1*(W+1)+x0]+S[y0*(W+1)+x0])/((x1-x0)*(y1-y0));
-    ink[y*W+x]=r.g[y*W+x]<m*.86-3?1:0;
-  }
-  return ink;
-}
-/* How many boxes along one side? Try every count and see whether there is a line
-   where each division should be. Counts that divide the true one fit equally
-   well (5 inside 10), so take the largest that still fits. */
-function compProfile(r,ink,vertical){
-  const n=vertical?r.W:r.H,m=vertical?r.H:r.W,p=new Float32Array(n);
-  for(let i=0;i<n;i++){
-    // measured in short lengths, so a line that leans slightly still counts
-    let s=0;const B=12;
-    for(let b=0;b<B;b++){
-      const a=Math.floor(m*b/B),z=Math.floor(m*(b+1)/B);let best=0;
-      for(let d=-2;d<=2;d++){const q=i+d;if(q<0||q>=n)continue;
-        let t=0;for(let j=a;j<z;j++)t+=vertical?ink[j*r.W+q]:ink[q*r.W+j];
-        best=Math.max(best,t/(z-a));}
-      if(best>.55)s++;
+/* What each box of the grid holds, from the squared-up picture.
+
+   Real cards bend in the hand, so the ruled lines are followed across the page
+   rather than assumed straight. Scorers write over the lines and smudge the page,
+   so marks are found as whole strokes and then given to boxes, instead of asking
+   how much ink each box has in it. */
+
+// Dark strokes, judged against the paper right beside them. The background is the
+// picture with everything thinner than a pencil stroke filled in, so a grey smear
+// counts as background and only the marks drawn through it stand out.
+function compStrokes(r){
+  const W=r.W,H=r.H,R=Math.max(5,Math.round(Math.max(W,H)/120));
+  const run=(s,max,horiz)=>{      // sliding max or min along one direction
+    const o=new Float32Array(W*H),n=horiz?W:H,m=horiz?H:W,st=horiz?1:W,ln=horiz?W:1,q=new Int32Array(n);
+    for(let j=0;j<m;j++){
+      let a=0,z=0;const b=j*ln,val=i=>max?s[b+i*st]:-s[b+i*st];
+      for(let i=0;i<n+R;i++){
+        if(i<n){const v=val(i);while(z>a&&val(q[z-1])<=v)z--;q[z++]=i;}
+        if(i>=R){while(q[a]<i-2*R)a++;o[b+(i-R)*st]=s[b+q[a]*st];}
+      }
     }
-    p[i]=s/B;
-  }
-  return p;
+    return o;
+  };
+  const bg=run(run(run(run(r.g,true,true),true,false),false,true),false,false);
+  const d=new Float32Array(W*H);
+  for(let i=0;i<d.length;i++)d[i]=(bg[i]-r.g[i])/Math.max(40,bg[i]);
+  return d;
 }
-function compDivide(p,force){
-  const N=p.length;
-  const peak=(c,tol)=>{let b=-1,at=c;for(let i=Math.max(0,Math.round(c-tol));i<=Math.min(N-1,Math.round(c+tol));i++)
-    if(p[i]>b||(p[i]===b&&Math.abs(i-c)<Math.abs(at-c))){b=p[i];at=i;}return{v:b,at:at};};
-  const fit=n=>{let s=0;for(let k=1;k<n;k++)s+=peak(N*k/n,N/n*.16).v;return s/(n-1);};
-  let n=force||0,score=1;
+/* Every ruled line running along the picture (or down it): the best-supported
+   paths from edge to edge that never turn sharply. A pencil stroke covers only a
+   little of the width, so it cannot pass for one. */
+function compLines(r,down){
+  const n=down?r.W:r.H,m=down?r.H:r.W,B=4,M=Math.floor(m/B),K=3;
+  const px=(i,j)=>down?r.g[j*r.W+i]:r.g[i*r.W+j];
+  const s=new Float32Array(n*M);
+  for(let b=0;b<M;b++)for(let i=K;i<n-K;i++){
+    let t=0;for(let j=b*B;j<b*B+B;j++)t+=Math.min(px(i-K,j),px(i+K,j))-px(i,j);
+    s[b*n+i]=Math.max(0,Math.min(1,t/B/7));
+  }
+  const out=[],gap=Math.max(8,Math.round(n/70));
+  for(let tries=0;tries<45;tries++){
+    const best=new Float32Array(n*M),from=new Int8Array(n*M);
+    for(let i=0;i<n;i++)best[i]=s[i];
+    for(let b=1;b<M;b++)for(let i=0;i<n;i++){
+      let v=-1,f=0;
+      for(let d=-1;d<=1;d++){const q=i+d;if(q<0||q>=n)continue;const t=best[(b-1)*n+q]-(d?.12:0);if(t>v){v=t;f=d;}}
+      best[b*n+i]=v+s[b*n+i];from[b*n+i]=f;
+    }
+    let e=0;for(let i=1;i<n;i++)if(best[(M-1)*n+i]>best[(M-1)*n+e])e=i;
+    const at=new Float32Array(M),ok=new Uint8Array(M);let sup=0;
+    for(let b=M-1,i=e;b>=0;b--){at[b]=i;if(s[b*n+i]>.3){sup++;ok[b]=1;}i+=from[b*n+i];}
+    for(let b=0;b<M;b++)for(let i=Math.max(0,at[b]-gap);i<=Math.min(n-1,at[b]+gap);i++)s[b*n+i]=0;
+    if(sup/M<.3)break;
+    if(sup/M>=.5)out.push({at:at,ok:ok,mid:at.reduce((a,v)=>a+v,0)/M,sup:sup/M});
+  }
+  return out.sort((a,b)=>a.mid-b.mid);
+}
+/* Turns those lines into n boxes between the framed edges lo and hi. Without a
+   given n it comes from the usual spacing. Lines that were not found are filled
+   in from their neighbours, so they bend the same way. */
+function compRule(lines,lo,hi,M,force){
+  const span=hi-lo,flat=c=>new Float32Array(M).fill(c);
+  let n=force||0;
   if(!n){
-    const f=[];for(let k=2;k<=30;k++)f.push([k,fit(k)]);
-    const best=Math.max(...f.map(x=>x[1]));
-    n=best<.45?0:f.filter(x=>x[1]>=best*.85).pop()[0];score=best;
+    const inside=lines.filter(l=>l.mid>lo-span*.03&&l.mid<hi+span*.03).map(l=>l.mid);
+    if(inside.length<2)return null;
+    const gaps=inside.slice(1).map((v,i)=>v-inside[i]).sort((a,b)=>a-b),g=gaps[gaps.length>>1];
+    if(gaps.filter(v=>Math.abs(v-g)<g*.25).length<gaps.length*.6)return null;
+    n=Math.max(1,Math.min(30,Math.round(span/g)));
   }
-  if(!n)return null;
-  const cuts=[];
-  for(let k=0;k<=n;k++){const c=N*k/n,q=peak(c,N/n*.16);cuts.push(q.v>.4?q.at:c);}
-  return{n:n,cuts:cuts,score:score};
+  const p=span/n,cuts=[];
+  for(let k=0;k<=n;k++){
+    const c=lo+p*k,near=lines.filter(l=>Math.abs(l.mid-c)<p*.4).sort((a,b)=>Math.abs(a.mid-c)-Math.abs(b.mid-c))[0];
+    cuts.push(near?near.at:null);
+  }
+  for(let k=1;k<=n;k++)if(cuts[k]&&cuts[k]===cuts[k-1])cuts[k]=null;
+  const have=cuts.map((c,k)=>c?k:-1).filter(k=>k>=0);
+  for(let k=0;k<=n;k++)if(!cuts[k]){
+    const a=have.filter(q=>q<k).pop(),b=have.find(q=>q>k);
+    if(a===undefined&&b===undefined)cuts[k]=flat(lo+p*k);
+    else if(a!==undefined&&b!==undefined)cuts[k]=cuts[a].map((v,i)=>v+(cuts[b][i]-v)*(k-a)/(b-a));
+    else{const q=a===undefined?b:a;cuts[k]=cuts[q].map(v=>v+(k-q)*p);}
+  }
+  return{n:n,cuts:cuts,found:have.length};
 }
-/* One box. A ring has a clear middle with ink all the way round it; strokes,
-   crosses and ticks do not. Returns the reading and whether to flag it. */
-function compBox(r,ink,x0,x1,y0,y1){
-  const ix=(x1-x0)*.15,iy=(y1-y0)*.15;
-  x0=Math.round(x0+ix);x1=Math.round(x1-ix);y0=Math.round(y0+iy);y1=Math.round(y1-iy);
-  let n=0,sx=0,sy=0,lx=x1,hx=x0,ly=y1,hy=y0;
-  for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)if(ink[y*r.W+x]){n++;sx+=x;sy+=y;lx=Math.min(lx,x);hx=Math.max(hx,x);ly=Math.min(ly,y);hy=Math.max(hy,y);}
-  const w=x1-x0,h=y1-y0,frac=n/Math.max(1,w*h),span=Math.max((hx-lx)/w,(hy-ly)/h);
-  if(frac<.012||span<.18)return{v:null,sure:frac<.006};
-  const cx=(lx+hx)/2,cy=(ly+hy)/2,RAYS=24;let hit=0,near=0;
-  const rx=(hx-lx)/2,ry=(hy-ly)/2;
-  for(let k=0;k<RAYS;k++){
-    const a=k/RAYS*2*Math.PI;let f=0;
-    for(let t=0;t<=1.45;t+=.03){
-      const x=Math.round(cx+Math.cos(a)*rx*t),y=Math.round(cy+Math.sin(a)*ry*t);
-      if(x<x0||x>=x1||y<y0||y>=y1)break;
-      if(ink[y*r.W+x]){f=1;if(t<.3)near++;break;}
-    }
-    hit+=f;
+/* The marks: connected strokes with the ruled lines taken out, each with where it
+   sits in boxes (u across, v down), its size in boxes, and any loops in it. */
+function compMarks(r,d,V,H){
+  const W=r.W,HH=r.H,B=4,N=W*HH,ink=new Uint8Array(N);
+  const vx=(k,y)=>V.cuts[k][Math.max(0,Math.min(V.cuts[k].length-1,y/B|0))],hy=(k,x)=>H.cuts[k][Math.max(0,Math.min(H.cuts[k].length-1,x/B|0))];
+  const place=(x,y)=>{
+    let u=-1,v=-1;
+    for(let k=0;k<V.n;k++){const a=vx(k,y),b=vx(k+1,y);if(x>=a&&x<b){u=k+(x-a)/(b-a);break;}}
+    for(let k=0;k<H.n;k++){const a=hy(k,x),b=hy(k+1,x);if(y>=a&&y<b){v=k+(y-a)/(b-a);break;}}
+    return[u,v];
+  };
+  for(let i=0;i<N;i++)ink[i]=d[i]>.075?1:0;
+  // take the ruled lines out, but not the strokes that cross them
+  // a stroke lying along a ruled line is darker than the line, so it stays
+  const gone=[],line=(n,f)=>{const a=[];for(let i=0;i<n;i+=3)a.push(f(i));return a.sort((x,y)=>x-y)[a.length>>1]*1.5+.05;};
+  // half the printed thickness, which differs between frame, inner lines and cards
+  const thick=(n,f,s)=>{const a=[];for(let i=0;i<n;i+=3){const c=f(i);let p=1,q=1;while(p<8&&d[c-p*s]>.075)p++;while(q<8&&d[c+q*s]>.075)q++;a.push(Math.max(p,q));}
+    return Math.min(8,Math.max(3,a.sort((x,y)=>x-y)[a.length>>1]));};
+  const peak=(i,s)=>Math.max(d[i-s]||0,d[i]||0,d[i+s]||0);
+  const drop=(i,max)=>{if(d[i]<max)gone.push(i);};
+  for(let k=0;k<=H.n;k++){const max=line(W,x=>peak(Math.round(hy(k,x))*W+x,W)),T=thick(W,x=>Math.round(hy(k,x))*W+x,W),far=T+2;
+    for(let x=0;x<W;x++){
+    const c=Math.round(hy(k,x));if(c<far||c>=HH-far)continue;
+    let up=0,dn=0;for(let q=-3;q<=3;q++){const X=x+q;if(X<0||X>=W)continue;up|=ink[(c-far)*W+X];dn|=ink[(c+far)*W+X];}
+    if(!(up&&dn))for(let y=c-T;y<=c+T;y++)drop(y*W+x,max);
+  }}
+  for(let k=0;k<=V.n;k++){const max=line(HH,y=>peak(y*W+Math.round(vx(k,y)),1)),T=thick(HH,y=>y*W+Math.round(vx(k,y)),1),far=T+2;
+    for(let y=0;y<HH;y++){
+    const c=Math.round(vx(k,y));if(c<far||c>=W-far)continue;
+    let a=0,b=0;for(let q=-3;q<=3;q++){const Y=y+q;if(Y<0||Y>=HH)continue;a|=ink[Y*W+c-far];b|=ink[Y*W+c+far];}
+    if(!(a&&b))for(let x=c-T;x<=c+T;x++)drop(y*W+x,max);
+  }}
+  gone.forEach(i=>{ink[i]=0;});
+  const pw=(V.cuts[V.n][0]-V.cuts[0][0])/V.n,ph=(H.cuts[H.n][0]-H.cuts[0][0])/H.n;
+  const seen=new Int32Array(N),st=new Int32Array(N),marks=[];
+  // gather one connected patch of pixels where a[]===want
+  const flood=(a,want,i0,id,eight)=>{
+    let z=0,n=0,lx=W,hx=0,ly=HH,yy=0,edge=false,sx=0,sy=0;const px=[];
+    st[z++]=i0;seen[i0]=id;
+    while(z){const i=st[--z],x=i%W,y=(i-x)/W;n++;px.push(i);sx+=x;sy+=y;
+      if(x<lx)lx=x;if(x>hx)hx=x;if(y<ly)ly=y;if(y>yy)yy=y;
+      if(!x||!y||x===W-1||y===HH-1){edge=true;}
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+        if((!dx&&!dy)||(!eight&&dx&&dy))continue;
+        const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=W||Y>=HH)continue;
+        const j=Y*W+X;if(!seen[j]&&a[j]===want){seen[j]=id;st[z++]=j;}
+      }}
+    return{px:px,n:n,lx:lx,hx:hx,ly:ly,hy:yy,edge:edge,cx:sx/n,cy:sy/n};
+  };
+  // a smear joined to a mark is much fainter than the mark, so it is peeled off
+  for(let i=0,z=0;i<N;i++)if(ink[i]&&!seen[i]){
+    const m=flood(ink,1,i,++z,true);if(m.n<20)continue;
+    const a=m.px.map(q=>d[q]).sort((p,q)=>p-q),min=a[a.length*.9|0]*.5;
+    m.px.forEach(q=>{if(d[q]<min)ink[q]=2;});
   }
-  const ring=hit/RAYS,mid=near/RAYS;
-  if(ring>=.75&&mid<.2)return{v:'m',sure:ring>=.85&&mid<.1};
-  return{v:'h',sure:!(ring>=.62&&mid<.35)&&frac>=.02&&span>=.3};
+  for(let i=0;i<N;i++)if(ink[i]===2)ink[i]=0;
+  seen.fill(0);
+  // thicken by a pixel first so a stroke broken by a line or a dry pen still joins
+  const fat=new Uint8Array(N);
+  for(let y=1;y<HH-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;
+    if(ink[i]||ink[i-1]||ink[i+1]||ink[i-W]||ink[i+W])fat[i]=1;}
+  let id=0;
+  for(let i=0;i<N;i++)if(fat[i]&&!seen[i]){
+    const m=flood(fat,1,i,++id,true);
+    if(Math.max((m.hx-m.lx)/pw,(m.hy-m.ly)/ph)<.14)continue;
+    let dark=[];m.px.forEach(q=>{if(ink[q])dark.push(d[q]);});dark.sort((a,b)=>b-a);
+    m.dark=dark[dark.length*.25|0]||0;m.id=id;m.holes=[];marks[id]=m;
+  }
+  for(let i=0;i<N;i++)if(!fat[i]&&!seen[i]){
+    const h=flood(fat,0,i,++id,false);
+    if(h.edge||h.n<pw*ph*.004)continue;
+    // whose loop is it? the mark just outside its left side
+    let x=h.px[0]%W,y=(h.px[0]-x)/W;while(x>0&&!fat[y*W+x])x--;
+    const o=marks[seen[y*W+x]];if(o)o.holes.push(h);
+  }
+  const out=[],shape=(px,m)=>{
+    let lx=W,hx=0,ly=HH,hy=0,sx=0,sy=0;
+    px.forEach(i=>{const x=i%W,y=(i-x)/W;sx+=x;sy+=y;lx=Math.min(lx,x);hx=Math.max(hx,x);ly=Math.min(ly,y);hy=Math.max(hy,y);});
+    const n=px.length,ax=sx/n,ay=sy/n;let xx=0,yy=0,xy=0;
+    px.forEach(i=>{const x=i%W-ax,y=(i-i%W)/W-ay;xx+=x*x;yy+=y*y;xy+=x*y;});
+    const t=(xx+yy)/2,q=Math.sqrt((xx-yy)*(xx-yy)/4+xy*xy),p=place((lx+hx)/2,(ly+hy)/2);
+    const o={u:p[0],v:p[1],w:(hx-lx)/pw,h:(hy-ly)/ph,slope:Math.atan2(hy-ly,hx-lx)*180/Math.PI,
+      wide:Math.sqrt(Math.max(0,t-q)/(t+q)),dark:m.dark,box:pw*ph,loops:[]};      // wide: 0 is a line, 1 is as broad as it is long
+    // how far round its own middle the ink goes, and how full that middle is
+    const own=new Set(px),cx=(lx+hx)/2,cy=(ly+hy)/2,N=24;let ring=0,mid=0;
+    for(let k=0;k<N;k++){const a=k/N*2*Math.PI;let f=0,g=0;
+      for(let t=0;t<=1.3;t+=.03){
+        if(t>.3&&t<.55)continue;
+        if(own.has(Math.round(cy+Math.sin(a)*(hy-ly)/2*t)*W+Math.round(cx+Math.cos(a)*(hx-lx)/2*t))){if(t<.5)g=1;else f=1;}}
+      ring+=f;mid+=g;}
+    o.ring=ring/N;o.mid=mid/N;
+    return o;
+  };
+  marks.forEach(m=>{
+    const o=shape(m.px,m);out.push(o);
+    // loops close together are one ring with a line through it
+    m.holes.forEach(h=>{
+      let l=o.loops.find(q=>Math.hypot((q.cx-h.cx)/pw,(q.cy-h.cy)/ph)<.6);
+      if(!l)o.loops.push(l={cx:h.cx,cy:h.cy,n:0,c:0,lx:W,hx:0,ly:HH,hy:0});
+      l.cx=(l.cx*l.n+h.cx*h.n)/(l.n+h.n);l.cy=(l.cy*l.n+h.cy*h.n)/(l.n+h.n);l.n+=h.n;if(h.n>pw*ph*.012)l.c++;
+      l.lx=Math.min(l.lx,h.lx);l.hx=Math.max(l.hx,h.hx);l.ly=Math.min(l.ly,h.ly);l.hy=Math.max(l.hy,h.hy);
+      const p=place(l.cx,l.cy);l.u=p[0];l.v=p[1];});
+    // marks that touch are one patch of ink: take the rings out and see what is left
+    if(!o.loops.length||Math.max(o.w,o.h)<1.2)return;
+    const mx=pw*.13,my=ph*.13,rest=new Uint8Array(N);
+    const left=m.px.filter(i=>{const x=i%W,y=(i-x)/W;return !o.loops.some(l=>x>l.lx-mx&&x<l.hx+mx&&y>l.ly-my&&y<l.hy+my);});
+    left.forEach(i=>{rest[i]=1;seen[i]=0;});
+    left.forEach(i=>{if(seen[i])return;const e=shape(flood(rest,1,i,++id,true).px,m);
+      if(o.loops.some(l=>Math.hypot(l.u-e.u,l.v-e.v)<.7))return;
+      if((e.wide>.45&&e.ring>=.6&&Math.max(e.w,e.h)>.35)||(Math.max(e.w,e.h)>.5&&e.slope>25)){e.part=true;out.push(e);}});
+  });
+  return out;
+}
+// gives the marks to boxes. Returns the readings and which ones to check
+function compSort(marks,rows,cols){
+  const cells=[],doubt=[],mid=a=>a.slice().sort((x,z)=>x-z)[a.length>>1]||0;
+  const page=mid(marks.filter(m=>Math.max(m.w,m.h)>.3&&m.u>=0&&m.v>=0).map(m=>m.dark));
+  for(let y=0;y<rows;y++){
+    const row=Array(cols).fill(null),ask=Array(cols).fill(false);
+    let its=[];
+    marks.forEach(m=>{
+      // a small ring struck through with one heavy stroke was corrected to a hit
+      const over=m.loops.length===1&&m.wide<.5&&Math.max(m.w,m.h)>.6&&m.loops[0].n<m.w*m.h*m.box*.06;
+      if(m.loops.length&&!over){m.loops.forEach(l=>{if(l.u>=0&&l.v>=0&&(l.v|0)===y)
+        its.push({u:l.u,v:'m',ring:true,big:1,w:0,dark:m.dark,sure:l.c<2});});return;}
+      if(m.v<0||(m.v|0)!==y||m.u<0)return;
+      const ring=!over&&m.wide>.4&&m.ring>=(m.part||m.wide>.5?.55:.75);
+      its.push({u:m.u,v:ring?'m':'h',ring:ring&&m.mid<.5,big:Math.max(m.w,m.h),w:m.w,h:m.h,slope:m.slope,dark:m.dark,
+        sure:!m.part&&!over&&(ring?m.ring>=.85&&m.mid<.6:!(m.wide>.35&&m.ring>=.6))});
+    });
+    // crumbs and smears: far smaller or fainter than the marks the scorer made here
+    const real=its.filter(i=>i.big>=.3),size=mid(real.map(i=>i.big)),dark=real.length>2?mid(real.map(i=>i.dark)):page;
+    its=its.filter(i=>i.big>=.2&&(i.ring||i.big>=size*.4)&&i.dark>=dark*.45&&!(i.v==='h'&&i.slope<22&&i.w<.6));
+    // one line across two boxes or more is the scorer ruling out unused targets
+    its=its.filter(i=>{
+      if(i.v!=='h'||i.slope>36||i.w<.6)return true;
+      if(i.slope<22)return false;
+      const a=Math.max(0,Math.floor(i.u-i.w/2+.08)),b=Math.min(cols-1,Math.floor(i.u+i.w/2-.08));
+      if(b<=a||its.some(o=>o!==i&&o.u>=a&&o.u<b+1))return true;
+      if(i.w<1.1)for(let k=a;k<=b;k++)ask[k]=true;
+      return false;
+    });
+    its.sort((a,b)=>a.u-b.u);
+    while(its.length>cols)its.splice(its.reduce((a,x,i)=>x.big*x.dark<its[a].big*its[a].dark?i:a,0),1);
+    // one mark to a box, left to right, each as near as possible to where it was drawn
+    const n=its.length,cost=[],pick=[];
+    for(let i=0;i<=n;i++){cost.push(Array(cols+1).fill(i?1e9:0));pick.push(Array(cols+1).fill(false));}
+    for(let i=1;i<=n;i++)for(let k=1;k<=cols;k++){
+      const e=its[i-1].u-(k-.5),t=cost[i-1][k-1]+e*e;
+      if(t<cost[i][k-1]){cost[i][k]=t;pick[i][k]=true;}else cost[i][k]=cost[i][k-1];
+    }
+    for(let i=n,k=cols;i>0&&k>0;k--)if(pick[i][k]){
+      const m=its[i-1];row[k-1]=m.v;if(!m.sure||Math.abs(m.u-(k-.5))>.75)ask[k-1]=true;i--;}
+    // a gap with marks after it is a target we failed to see, or a stray mark
+    const last=row.reduce((a,v,k)=>v?k:a,-1);
+    for(let k=0;k<last;k++)if(!row[k])ask[k]=true;
+    cells.push(row);doubt.push(ask);
+  }
+  return{cells:cells,doubt:doubt};
+}
+/* Finds the hit and miss boxes on the whole photo, so the corners start in the
+   right place. The printed table is the biggest patch of joined-up lines on the
+   paper. Inside it the boxes are the longest run of evenly spaced columns, less a
+   first column of stand numbers, in the rows those column lines run through.
+   Returns the corners, and whether it saw stand numbers, or null. A shadow can make
+   the paper as dark as its surroundings, so a second look is less strict. */
+function compFind(c){return compSeek(c,.6)||compSeek(c,.3);}
+function compSeek(c,paper){
+  const k=Math.min(1,1400/Math.max(c.width,c.height)),W=Math.round(c.width*k),H=Math.round(c.height*k),N=W*H;
+  const t=document.createElement('canvas');t.width=W;t.height=H;
+  const x2=t.getContext('2d');x2.drawImage(c,0,0,W,H);
+  const s=x2.getImageData(0,0,W,H).data,g=new Float32Array(N),tone=new Uint32Array(256);
+  for(let i=0;i<N;i++){g[i]=s[i*4]*.3+s[i*4+1]*.59+s[i*4+2]*.11;tone[g[i]|0]++;}
+  // paper is the bright part of the picture; grass, hands and clothes are not
+  let top=255,n=0;while(top>0&&(n+=tone[top])<N*.1)top--;
+  const d=compStrokes({W:W,H:H,g:g}),on=new Uint8Array(N);
+  for(let i=0;i<N;i++)if(d[i]>.07&&g[i]/Math.max(.05,1-d[i])>top*paper)on[i]=1;
+  const seen=new Uint8Array(N),st=new Int32Array(N),found=[];
+  for(let i=0;i<N;i++)if(on[i]&&!seen[i]){
+    let z=0,lx=W,hx=0,ly=H,hy=0,m=0;const q=[1e9,-1e9,-1e9,1e9],at=[0,0,0,0];st[z++]=i;seen[i]=1;
+    while(z){const j=st[--z],x=j%W,y=(j-x)/W;m++;
+      if(x<lx)lx=x;if(x>hx)hx=x;if(y<ly)ly=y;if(y>hy)hy=y;
+      if(x+y<q[0]){q[0]=x+y;at[0]=j;}if(x-y>q[1]){q[1]=x-y;at[1]=j;}
+      if(x+y>q[2]){q[2]=x+y;at[2]=j;}if(x-y<q[3]){q[3]=x-y;at[3]=j;}
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const X=x+dx,Y=y+dy;
+        if(X>=0&&Y>=0&&X<W&&Y<H&&on[Y*W+X]&&!seen[Y*W+X]){seen[Y*W+X]=1;st[z++]=Y*W+X;}}}
+    if((hx-lx)*(hy-ly)>N*.04)found.push({size:(hx-lx)*(hy-ly),pts:at.map(j=>[(j%W)/W,(j/W|0)/H])});
+  }
+  let best=null;
+  found.sort((a,b)=>b.size-a.size).slice(0,3).forEach(f=>{const b=compBoxes(c,f.pts);if(b&&(!best||b.n>best.n))best=b;});
+  return best;
+}
+function compBoxes(c,pts){
+  const r=compRectify(c,pts),P=r.P,VL=compLines(r,true),HL=compLines(r,false),B=4;
+  // longest run of even gaps, letting one line in a row go missing
+  const run=(L,min)=>{let best=null;
+    for(let a=0;a<L.length-1;a++)for(let e=a+1;e<Math.min(L.length,a+3);e++){
+      let p=L[e].mid-L[a].mid,z=e,n=1,wide=0;if(p<12)continue;const cut=[L[a],L[e]];
+      for(let q=e+1;q<L.length;q++){const gap=L[q].mid-L[z].mid,w=gap/p;
+        if(w<.75)continue;
+        if(w<1.25){n++;p=p*.7+gap*.3;wide=0;}else if(w>1.75&&w<2.25&&!wide){n+=2;wide=1;}else break;
+        z=q;cut.push(L[q]);}
+      if(wide){cut.pop();n-=2;}      // a double width at the end is the total column, not a missing line
+      if(n>=min&&cut.length>n*.7&&(!best||cut.length>best.cut.length))best={n:n,cut:cut};
+    }
+    return best;};
+  const V=run(VL,4);if(!V)return null;
+  // rows: between neighbouring lines, where most of the column lines run right through
+  const inner=V.cut.slice(1,-1),mid=(V.cut[0].mid+V.cut[V.cut.length-1].mid)/2/B|0;
+  const rows=[];
+  for(let i=0;i<HL.length-1;i++){
+    const a=HL[i].at[Math.min(mid,HL[i].at.length-1)]/B,b=HL[i+1].at[Math.min(mid,HL[i+1].at.length-1)]/B;
+    let ok=0;inner.forEach(l=>{let t=0,m=0;for(let y=Math.ceil(a+2);y<b-2;y++){m++;t+=l.ok[y];}if(m&&t/m>.6)ok++;});
+    rows.push(ok>=inner.length*.6);
+  }
+  let from=-1,to=-1;
+  for(let i=0;i<rows.length;i++)if(rows[i]){let j=i;while(rows[j+1])j++;if(j-i>to-from||from<0){from=i;to=j;}i=j;}
+  if(from<0||to-from<2)return null;
+  const hs=HL.slice(from,to+2);
+  let vs=V.cut;
+  // stand numbers are printed: smaller and far more even in height and place than the marks beside them
+  const M=compMarks(r,compStrokes(r),{n:vs.length-1,cuts:vs.map(l=>l.at)},{n:hs.length-1,cuts:hs.map(l=>l.at)});
+  const col=k=>{const m=[];for(let y=0;y<hs.length-1;y++){const a=M.filter(q=>(q.u|0)===k&&q.u>=0&&q.v>=0&&(q.v|0)===y&&q.h>.2);
+      if(a.length)m.push([a.reduce((t,q)=>Math.min(t,q.v-y-q.h/2),9),a.reduce((t,q)=>Math.max(t,q.v-y+q.h/2),-9)]);}
+    const sd=i=>{const v=m.map(q=>q[i]).sort((a,b)=>a-b);return v.length?v[v.length*.8|0]-v[v.length*.2|0]:9;};
+    const tall=m.map(q=>q[1]-q[0]).sort((a,b)=>a-b);return{n:m.length,sd:Math.max(sd(0),sd(1)),h:tall[tall.length>>1]||0};};
+  const first=col(0);
+  const others=vs.slice(2).map((_,k)=>col(k+1)),mid2=a=>a.sort((x,y)=>x-y)[a.length>>1]||0,rest=mid2(others.map(o=>o.sd)),tall=mid2(others.map(o=>o.h));
+  const numbered=vs.length>5&&first.n>=(hs.length-1)*.8&&first.sd<.14&&first.sd<rest*.6&&first.h<tall*.85;
+  if(numbered)vs=vs.slice(1);
+  const meet=(v,h)=>{let y=h.mid,x=0;for(let i=0;i<4;i++){x=v.at[Math.max(0,Math.min(v.at.length-1,y/B|0))];y=h.at[Math.max(0,Math.min(h.at.length-1,x/B|0))];}return[x,y];};
+  const map=quadMap(pts),w=r.W-2*P,h=r.H-2*P,L=vs[0],E=vs[vs.length-1],T=hs[0],D=hs[hs.length-1];
+  return{numbered:numbered,n:(vs.length-1)*(hs.length-1),pts:[meet(L,T),meet(E,T),meet(E,D),meet(L,D)].map(q=>map((q[0]-P+.5)/w,(q[1]-P+.5)/h)).map(q=>q.map(v=>Math.max(0,Math.min(1,v))))};
+}
+// a quarter turn, for a photo taken with the phone the other way up
+function compTurn(c,way){
+  const t=document.createElement('canvas');t.width=c.height;t.height=c.width;
+  const x=t.getContext('2d');x.translate(t.width/2,t.height/2);x.rotate(way*Math.PI/2);x.drawImage(c,-c.width/2,-c.height/2);
+  return t;
 }
 function compRead(rows,cols){
   const c=comp; c.rect=compRectify(c.img,c.pts);
-  const r=c.rect,ink=compInk(r);
-  const V=compDivide(compProfile(r,ink,true),cols),H=compDivide(compProfile(r,ink,false),rows);
+  const r=c.rect,P=r.P,mv=r.H>>2,mh=r.W>>2;
+  const VL=compLines(r,true),HL=compLines(r,false);
+  const V=compRule(VL,P,r.W-P,mv,cols),H=compRule(HL,P,r.H-P,mh,rows);
   c.found=!!(V&&H);
-  const v=V||compDivide(new Float32Array(r.W),10),h=H||compDivide(new Float32Array(r.H),10);
+  const v=V||compRule([],P,r.W-P,mv,10),h=H||compRule([],P,r.H-P,mh,10);
   c.cols=v.n;c.rows=h.n;
-  const grid=[],doubt=[];
-  for(let y=0;y<h.n;y++){grid.push([]);doubt.push([]);
-    for(let x=0;x<v.n;x++){const b=compBox(r,ink,v.cuts[x],v.cuts[x+1],h.cuts[y],h.cuts[y+1]);
-      grid[y].push(b.v);doubt[y].push(!b.sure);}}
-  c.cells=grid;c.doubt=doubt;
+  const got=compSort(compMarks(r,compStrokes(r),v,h),h.n,v.n);
+  c.cells=got.cells;c.doubt=got.doubt;
   if(c.swap){c.cells=compFlip(c.cells);c.doubt=compFlip(c.doubt);}
   // the squared-up picture, to check against
-  const k=document.createElement('canvas');k.width=r.W;k.height=r.H;const x=k.getContext('2d'),d=x.createImageData(r.W,r.H);
+  const k=document.createElement('canvas');k.width=r.W-2*P;k.height=r.H-2*P;const x=k.getContext('2d'),d=x.createImageData(r.W,r.H);
   for(let i=0;i<r.g.length;i++){d.data[i*4]=d.data[i*4+1]=d.data[i*4+2]=r.g[i];d.data[i*4+3]=255;}
-  x.putImageData(d,0,0);c.rectUrl=k.toDataURL('image/jpeg',.7);
+  x.putImageData(d,-P,-P);c.rectUrl=k.toDataURL('image/jpeg',.7);
   c.step='check';render();window.scrollTo(0,0);
 }
 function compFlip(g){return g[0].map((_,x)=>g.map(r=>r[x]));}
@@ -7359,7 +7621,15 @@ function compFrameOk(){
   const ok=p.every((a,i)=>{const b=p[(i+1)%4],c=p[(i+2)%4];return (b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0])>.002;});
   if(!ok){notice('Check the corners','The outline is crossed over or too small. Put one corner on each corner of the score boxes.');return;}
   compRead();
+  // an outline that takes in stand numbers or totals reads badly; the boxes the app found itself then do better
+  const c=comp,unsure=()=>c.found?c.doubt.flat().filter(Boolean).length/c.doubt.flat().length:1,was=unsure();
+  if(c.boxes&&was>.08&&c.boxes.some((q,i)=>Math.hypot(q[0]-c.pts[i][0],q[1]-c.pts[i][1])>.005)){
+    const mine=c.pts;c.pts=c.boxes.map(q=>q.slice());compRead();
+    if(unsure()>was*.6){c.pts=mine;compRead();}
+  }
 }
+// so many unclear boxes that the outline, not the pencil, must be wrong
+function compLost(c){return !c.found||c.doubt.reduce((a,r)=>a+r.filter(Boolean).length,0)>c.cells.length*c.cells[0].length*.2;}
 
 /* ---------- saving ---------- */
 function compSave(){
@@ -7414,7 +7684,7 @@ function vComps(){
 function compFrameView(){
   const c=comp,W=c.img.width,H=c.img.height,R=Math.max(W,H);
   return `<div class="card"><h2 class="stencil">Frame the score boxes</h2>
-    <p class="muted" style="margin-bottom:10px">Drag the four corners onto the corners of the hit and miss boxes. Leave out names, stand numbers and total columns.</p>
+    <p class="muted" style="margin-bottom:10px">${c.auto?'The app has put the outline on the hit and miss boxes. Check it, and drag any corner that is off.':'<b style="color:var(--miss)">The boxes could not be found, so place the outline yourself.</b> Drag the four corners onto the corners of the hit and miss boxes.'} It should leave out names, stand numbers and total columns.</p>
     <svg id="compsvg" viewBox="0 0 ${W} ${H}" style="width:100%;display:block;border-radius:8px;touch-action:none">
       <image href="${c.url}" width="${W}" height="${H}"/>
       <polygon id="comppoly" points="${compPoly()}" fill="rgba(232,98,29,.12)" stroke="#e8621d" stroke-width="${R/250}"/>
@@ -7426,15 +7696,16 @@ function compFrameView(){
 }
 function compCheckView(){
   const c=comp,n=c.cells?compCount(c.cells):null,flags=c.doubt?c.doubt.reduce((a,r)=>a+r.filter(Boolean).length,0):0;
+  const lost=c.rectUrl&&c.found&&c.doubt&&compLost(c);
   const want=parseInt(c.cardTotal,10),off=n&&want>=0&&want!==n.hit;
   const step=(label,val,dr,dc)=>`<div style="flex:1"><label class="lbl">${label}</label><div style="display:flex;align-items:center;gap:6px">
     <button class="btn ghost sm" aria-label="Fewer: ${label}" onclick="compResize(${-dr},${-dc})">−</button><b class="mono" style="flex:1;text-align:center">${val}</b>
     <button class="btn ghost sm" aria-label="More: ${label}" onclick="compResize(${dr},${dc})">+</button></div></div>`;
   return `${c.cells?`<div class="card"><h2 class="stencil">Check the card</h2>
-    ${c.rectUrl?`${c.found?'':`<p class="muted" style="color:var(--miss);margin-bottom:8px">The box lines could not be found, so the boxes below are a guess. Set the numbers to match your card, or go back and reframe.</p>`}
+    ${c.rectUrl?`${c.found?'':`<p class="muted" style="color:var(--miss);margin-bottom:8px">The box lines could not be found, so the boxes below are a guess. Set the numbers to match your card, or go back and reframe.</p>`}${lost?`<p class="muted" style="color:var(--miss);margin-bottom:8px">Many boxes are unclear, so the outline is probably off. It should hold only the hit and miss boxes, not the stand numbers or totals.</p><button class="btn clay sm" style="width:100%;margin-bottom:10px" onclick="comp.step='frame';render();window.scrollTo(0,0)">Reframe the photo</button>`:''}
       <img src="${c.rectUrl}" alt="Score boxes from the card" style="width:100%;max-height:280px;object-fit:contain;border-radius:8px;background:var(--paper-2);margin-bottom:10px">
       <div class="row" style="margin-bottom:8px">${step('Stands',c.cells.length,1,0)}${step('Boxes a stand',c.cells[0].length,0,1)}</div>
-      <button class="btn ghost sm" style="width:100%;margin-bottom:10px" onclick="compSwap()">Stands run ${c.swap?'across':'down'} the card · swap</button>`:''}
+      <label class="lbl">On the card, each stand is a</label><div class="row" style="margin-bottom:10px">${[['Row',false],['Column',true]].map(o=>`<button class="btn ${!!c.swap===o[1]?'clay':'ghost'} sm" style="flex:1" aria-pressed="${!!c.swap===o[1]}" onclick="if(comp.swap!==${o[1]})compSwap()">${o[0]}</button>`).join('')}</div>`:''}
     <div class="tiny" style="margin-bottom:8px">Green / is a hit, red O is a miss, grey is no target. Tap a box to change it.${flags?` <b style="color:var(--clay)">${flags} outlined box${flags===1?' is':'es are'} uncertain.</b>`:''}</div>
     <div style="overflow-x:auto">${c.cells.map((row,y)=>{const t=compCount([row]);return `<div style="display:flex;align-items:center;gap:3px;margin-bottom:3px">
       <span class="tiny" style="flex:0 0 16px">${y+1}</span>
