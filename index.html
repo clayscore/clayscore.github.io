@@ -259,7 +259,7 @@ nav svg{width:19px;height:19px}
 /* Bumped with every release and shown in Settings. Must match the service
    worker cache name - a test asserts it does - so "which build am I on?" has an
    answer without opening developer tools. */
-var APP_VERSION='v58';
+var APP_VERSION='v59';
 const KEY='clayscore_v2';
 let uid=0; const newId=()=>Date.now().toString(36)+(uid++).toString(36);
 var REASONS=['Behind','In front','Above','Below',"Didn't mount",'Lost it','Unsure'];
@@ -2484,7 +2484,10 @@ function earSlots(r){
   const sl=nextSlot(r,r.activeShooter); if(!sl)return null;
   const st=r.stands.find(s=>s.slots.includes(sl)),i=st.slots.indexOf(sl),two=st.slots[i+1];
   const c=two&&(r.scores[r.activeShooter]||{})[two.id];
-  return shotPos(r,st,sl,i)===0&&two&&!(c&&c.r)?[sl.id,two.id]:[sl.id];
+  // nobody has said how a sporting stand is thrown: the setup screen counts it in
+  // pairs, so two quick shots are two targets there as well
+  const open=(r.discipline||'sporting')==='sporting'&&!st.throwType&&!sl.thr;
+  return (open||shotPos(r,st,sl,i)===0)&&two&&!(c&&c.r)?[sl.id,two.id]:[sl.id];
 }
 function earOpen(t){
   const r=db.live,ids=earSlots(r); if(!ids)return null;
@@ -2592,9 +2595,23 @@ function assumedCount(r,shId){return Object.values(r.scores[shId]||{}).filter(c=
 /* ---------- hearing the shot ----------
    A shot is a sudden, loud, wide-band crack that dies away at once. Speech builds
    up and carries on; wind is loud but low. Looks at 4ms slices, and decides
-   0.12s after the bang, once it is clear whether it died away. */
+   0.12s after the bang, once it is clear whether it died away.
+   A second barrel can come before that, or while the first is still echoing, so
+   for a second after each shot a new crack is judged against the last few slices
+   instead of a quiet background. It must be nearly as loud as the first, which
+   keeps fainter echoes out. The Android app has a copy of this: change both. */
 function shotFinder(rate,loud,hit){
-  const N=Math.round(rate*.004),hist=[]; let buf=0,pk=0,e=0,d=0,px=0,fr=0,quiet=-1,cand=null;
+  const N=Math.round(rate*.004),hist=[]; let buf=0,pk=0,e=0,d=0,px=0,fr=0,quiet=-1,cand=null,last=null;
+  const mean=(a,k)=>a.reduce((s,z)=>s+z[k],0)/a.length;
+  const top=f=>Math.max(mean(f.slice(0,4),'e'),mean(f.slice(1,5),'e'));
+  const judge=tail=>{
+    const f=cand.f,t=top(f),head=f.slice(0,4);
+    // a bang straight after another has to be nearly as loud as it was
+    const ok=mean(tail,'e')<t*.2&&mean(head,'d')/(mean(head,'e')+1e-9)>.25&&(!cand.soon||t>last.top*.2);
+    if(ok){last={at:cand.at,top:t};hit((cand.at*N)/rate,cand.pk);}
+    hist.push(...f.map(z=>z.e));cand=null;
+  };
+  const jump=(f,a,t)=>f.pk>=loud()&&f.d>f.e*.25&&f.e>t*.1&&f.e>8*a.reduce((s,z)=>s+z,0)/a.length;
   return function(x){
     for(let i=0;i<x.length;i++){
       const v=x[i],a=Math.abs(v),df=v-px; px=v;
@@ -2602,16 +2619,19 @@ function shotFinder(rate,loud,hit){
       if(++buf<N)continue;
       const f={pk:pk,e:e/N,d:d/N}; buf=0;pk=0;e=0;d=0; fr++;
       if(cand){
-        cand.f.push(f);
-        if(cand.f.length>=30){
-          const avg=(p,q)=>cand.f.slice(p,q).reduce((s,z)=>s+z.e,0)/(q-p);
-          const top=Math.max(avg(0,4),avg(1,5)),tail=avg(15,30),wide=cand.f.slice(0,4).reduce((s,z)=>s+z.d,0)/(cand.f.slice(0,4).reduce((s,z)=>s+z.e,0)+1e-9);
-          if(tail<top*.2&&wide>.25)hit((cand.at*N)/rate,cand.pk);
-          quiet=fr+5;hist.push(...cand.f.map(z=>z.e));cand=null;
+        const n=cand.f.length;
+        if(n>=20&&jump(f,cand.f.slice(-5).map(z=>z.e),top(cand.f))){
+          judge(cand.f.slice(-5));                          // the second barrel, already
+          cand={at:fr,f:[f],pk:f.pk,soon:!!last&&fr-last.at<=250};
+        }else{
+          cand.f.push(f);
+          if(n+1>=30){judge(cand.f.slice(15));quiet=fr+5;}
         }
-      }else if(fr>quiet&&f.pk>=loud()&&hist.length>=12){
+      }else if(f.pk>=loud()&&hist.length>=12){
         const b=hist.slice(-12).reduce((s,z)=>s+z,0)/12;
-        if(f.e>b*16)cand={at:fr,f:[f],pk:f.pk}; else hist.push(f.e);
+        if(fr>quiet&&f.e>b*16)cand={at:fr,f:[f],pk:f.pk};
+        else if(last&&fr-last.at<=250&&jump(f,hist.slice(-5),last.top))cand={at:fr,f:[f],pk:f.pk,soon:true};
+        else hist.push(f.e);
       }else hist.push(f.e);
       if(hist.length>60)hist.splice(0,hist.length-40);
     }
@@ -2657,7 +2677,7 @@ async function earStart(){
     me.rec.on('result',m=>{if(ear===me)earHeard((m.result&&m.result.result)||[]);});
     me.rec.on('partialresult',m=>{if(ear===me)me.talk=/[a-z]/.test(String(m.result&&m.result.partial||'').replace('[unk]',''));});
     let n=0; me.level=0;
-    const find=shotFinder(rate,earLine,(t,pk)=>{me.shotAt=t;me.flash=Date.now();me.mute=t+.2;if(earTrying()){me.tries=(me.tries||0)+1;me.tryPk=pk;earTried();}else earShot(t);});
+    const find=shotFinder(rate,earLine,(t,pk)=>{if(!(me.mute>t))me.shotAt=t;me.flash=Date.now();me.mute=t+.2;if(earTrying()){me.tries=(me.tries||0)+1;me.tryPk=pk;earTried();}else earShot(t);});
     const src='registerProcessor("ear",class extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0}process(i){const c=i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];if(this.n===2048){this.port.postMessage(this.b,[this.b.buffer]);this.b=new Float32Array(2048);this.n=0}}return true}})';
     const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
     await me.ctx.audioWorklet.addModule(url);URL.revokeObjectURL(url);
